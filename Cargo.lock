@@ -9,6 +9,9 @@ version = "0.1.0"
 [[package]]
 name = "mining_engine"
 version = "0.1.0"
+dependencies = [
+ "mining_shared",
+]
 
 [[package]]
 name = "mining_persistence_sqlite"

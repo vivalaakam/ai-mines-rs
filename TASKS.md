@@ -138,11 +138,11 @@
 
 ### T2.1 — EngineState и конфиги
 
-- [ ] `EngineState`: уровни, время, деньги, работники, склады, заказы,
+- [x] `EngineState`: уровни, время, деньги, работники, склады, заказы,
   seed, generator_version.
-- [ ] `NewGameConfig`: seed_phrase, base_level_size, level_size_multiplier,
+- [x] `NewGameConfig`: seed_phrase, base_level_size, level_size_multiplier,
   max_level_size, allow_worker_reassignment_during_shift.
-- [ ] `GamePhase`: ShiftRunning, ShiftPlanning.
+- [x] `GamePhase`: ShiftRunning, ShiftPlanning.
 
 **Файлы:** `crates/mining_engine/src/state/mod.rs`, `state/config.rs`
 
@@ -492,5 +492,5 @@
 
 ## Текущий статус
 
-**Активная задача:** T2.1 — EngineState и конфиги (Phase 2)
+**Активная задача:** T2.2 — GameEngine trait и типы команд/запросов (Phase 2)
 **Фаза:** Phase 2
