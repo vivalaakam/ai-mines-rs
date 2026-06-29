@@ -72,13 +72,13 @@
 
 ### T0.5 — docs/engine-api.md
 
-- [ ] `GameEngine` trait: apply / read / export_state.
-- [ ] `EngineCommand` enum (все варианты команд).
-- [ ] `EngineQuery` enum (все варианты запросов).
-- [ ] `ApplyResult` / `ReadResult` типы.
-- [ ] `EngineState` структура.
-- [ ] Фабрика: `new(config)`, `from_state(state)`.
-- [ ] События: autosave_requested, remainingTicks.
+- [x] `GameEngine` trait: apply / read / export_state.
+- [x] `EngineCommand` enum (все варианты команд).
+- [x] `EngineQuery` enum (все варианты запросов).
+- [x] `ApplyResult` / `ReadResult` типы.
+- [x] `EngineState` структура.
+- [x] Фабрика: `new(config)`, `from_state(state)`.
+- [x] События: autosave_requested, remainingTicks.
 
 **Файлы:** `docs/engine-api.md`
 
@@ -492,5 +492,5 @@
 
 ## Текущий статус
 
-**Активная задача:** T0.5 — docs/engine-api.md
+**Активная задача:** T0.6 — docs/persistence.md
 **Фаза:** Phase 0
