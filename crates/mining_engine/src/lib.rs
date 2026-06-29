@@ -1,13 +1,15 @@
 //! mining_engine: pure game logic, no Bevy/SQLite/render deps.
 //!
-//! T2.2 — публичный контракт engine: `GameEngine` trait + типы команд/запросов.
-//! T2.3 добавит `GameEngineImpl` в `engine.rs`.
+//! T2.2 — публичный контракт: `GameEngine` trait + типы команд/запросов.
+//! T2.3 — реализация `GameEngineImpl` (`engine.rs`).
 
 pub mod commands;
+pub mod engine;
 pub mod queries;
 pub mod state;
 
 pub use commands::{ApplyResult, EngineCommand, EngineEvent, ShiftCompletedReason};
+pub use engine::GameEngineImpl;
 pub use queries::{
     CellInfo, EngineQuery, LevelOverview, OrderView, ReadResult, StorageView, WorkerView,
 };

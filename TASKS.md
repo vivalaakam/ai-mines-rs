@@ -162,9 +162,9 @@
 
 ### T2.3 — GameEngineImpl::new + from_state
 
-- [ ] Конструктор из NewGameConfig.
-- [ ] Восстановление из EngineState.
-- [ ] Базовые apply/read заглушки (возвращают ошибку/пусто).
+- [x] Конструктор из NewGameConfig.
+- [x] Восстановление из EngineState.
+- [x] Базовые apply/read заглушки (возвращают ошибку/пусто).
 
 **Файлы:** `crates/mining_engine/src/engine.rs`
 
@@ -492,5 +492,5 @@
 
 ## Текущий статус
 
-**Активная задача:** T2.3 — GameEngineImpl::new + from_state (Phase 2)
-**Фаза:** Phase 2
+**Активная задача:** T3.1 — Seed-based RNG (Phase 3)
+**Фаза:** Phase 3
