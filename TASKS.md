@@ -84,11 +84,11 @@
 
 ### T0.6 — docs/persistence.md
 
-- [ ] Схема таблиц SQLite (saves, levels, chunks, cells, cell_components,
+- [x] Схема таблиц SQLite (saves, levels, chunks, cells, cell_components,
   workers, storages, orders, order_requirements).
-- [ ] Адаптер: read/save, восстановление EngineState.
-- [ ] Engine не зависит от SQLite.
-- [ ] Автосейв после смены через событие.
+- [x] Адаптер: read/save, восстановление EngineState.
+- [x] Engine не зависит от SQLite.
+- [x] Автосейв после смены через событие.
 
 **Файлы:** `docs/persistence.md`
 
@@ -492,5 +492,5 @@
 
 ## Текущий статус
 
-**Активная задача:** T0.6 — docs/persistence.md
-**Фаза:** Phase 0
+**Активная задача:** T1.1 — IDs и newtypes (Phase 1)
+**Фаза:** Phase 1
