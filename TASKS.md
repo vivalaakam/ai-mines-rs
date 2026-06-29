@@ -50,11 +50,11 @@
 
 ### T0.3 — docs/architecture.md
 
-- [ ] Слои: mining_shared → mining_engine → mining_persistence_sqlite,
+- [x] Слои: mining_shared → mining_engine → mining_persistence_sqlite,
   mining_bevy_app.
-- [ ] Диаграмма зависимостей (текстовая).
-- [ ] Правило: engine не зависит от Bevy/SQLite/render.
-- [ ] Правило: bevy_app взаимодействует с engine только через apply/read.
+- [x] Диаграмма зависимостей (текстовая).
+- [x] Правило: engine не зависит от Bevy/SQLite/render.
+- [x] Правило: bevy_app взаимодействует с engine только через apply/read.
 
 **Файлы:** `docs/architecture.md`
 
@@ -492,5 +492,5 @@
 
 ## Текущий статус
 
-**Активная задача:** T0.3 — docs/architecture.md
+**Активная задача:** T0.4 — docs/game-design.md
 **Фаза:** Phase 0
