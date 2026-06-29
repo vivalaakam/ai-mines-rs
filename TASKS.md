@@ -19,17 +19,17 @@
 
 ### T0.1 — Git init, Cargo workspace skeleton, CI commands
 
-- [~] Инициализировать git-репозиторий.
-- [ ] Создать Cargo workspace с 4 пустыми crate'ами:
+- [x] Инициализировать git-репозиторий.
+- [x] Создать Cargo workspace с 4 пустыми crate'ами:
   `crates/mining_shared`, `crates/mining_engine`,
   `crates/mining_persistence_sqlite`, `crates/mining_bevy_app`.
-- [ ] Root `Cargo.toml` с `[workspace] members`, общими профилями,
+- [x] Root `Cargo.toml` с `[workspace] members`, общими профилями,
   `rust-version = "1.95"`, `edition = "2024"`.
-- [ ] `.gitignore` (target/, *.db, saves/).
-- [ ] `rustfmt.toml` (100 cols, 4-space indent — но rustfmt использует tab/2-space по умолчанию;
+- [x] `.gitignore` (target/, *.db, saves/).
+- [x] `rustfmt.toml` (100 cols, 4-space indent — но rustfmt использует tab/2-space по умолчанию;
   зафиксировать max_width=100).
-- [ ] `clippy.toml` если нужно.
-- [ ] Проверить: `cargo build --all` проходит на пустых crate'ах.
+- [x] `clippy.toml` если нужно. (опущен — не нужен для пустых crate'ов)
+- [x] Проверить: `cargo build --all` проходит на пустых crate'ах.
 
 **Файлы:**
 - `Cargo.toml` (workspace root)
@@ -492,5 +492,5 @@
 
 ## Текущий статус
 
-**Активная задача:** T0.1 — Git init, Cargo workspace skeleton
+**Активная задача:** T0.2 — AGENTS.md (правила для кодовых агентов)
 **Фаза:** Phase 0

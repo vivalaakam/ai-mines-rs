@@ -1,0 +1,4 @@
+/target
+*.db
+saves/
+.claude/worktrees/
