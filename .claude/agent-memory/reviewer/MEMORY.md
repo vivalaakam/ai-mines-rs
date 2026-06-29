@@ -1,0 +1,2 @@
+- [Project source layout](project-source-layout.md) — SYSTEM.md (571 lines, §1–§18) vs REQUIREMENTS.md (124 lines, prose); line-citations are load-bearing
+- [Review engine-api patterns](review-engine-api-patterns.md) — recurring checks for docs/engine-api.md: phase consistency, EngineState restorability, 15 cmds / 9 queries canon
