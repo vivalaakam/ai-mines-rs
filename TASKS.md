@@ -182,8 +182,8 @@
 
 ### T3.2 — Chunk model
 
-- [ ] `Chunk { coord, cells: [[Cell; 32]; 32] }`.
-- [ ] Индексация CellCoord → (ChunkCoord, local coord).
+- [x] `Chunk { coord, cells: [[Cell; 32]; 32] }`.
+- [x] Индексация CellCoord → (ChunkCoord, local coord).
 
 **Файлы:** `crates/mining_engine/src/generation/chunk.rs`
 
