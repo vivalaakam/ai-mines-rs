@@ -174,9 +174,9 @@
 
 ### T3.1 — Seed-based RNG
 
-- [ ] Детерминированный RNG из seed_phrase + level + chunkX + chunkY +
+- [x] Детерминированный RNG из seed_phrase + level + chunkX + chunkY +
   generatorVersion.
-- [ ] Тест: одинаковый seed → одинаковый чанк.
+- [x] Тест: одинаковый seed → одинаковый чанк.
 
 **Файлы:** `crates/mining_engine/src/generation/rng.rs`
 
