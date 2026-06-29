@@ -98,11 +98,11 @@
 
 ### T1.1 — IDs и newtypes
 
-- [ ] `ResourceId`, `CellId`, `ChunkId`, `LevelId`, `WorkerId`,
+- [x] `ResourceId`, `CellId`, `ChunkId`, `LevelId`, `WorkerId`,
   `StorageId`, `OrderId` — newtype-обёртки над u32/i64 с derive.
-- [ ] `ChunkCoord`, `CellCoord` — (i32, i32).
-- [ ] `Money` — i64 cents newtype.
-- [ ] `Tick` — u64 newtype.
+- [x] `ChunkCoord`, `CellCoord` — (i32, i32).
+- [x] `Money` — i64 cents newtype.
+- [x] `Tick` — u64 newtype.
 
 **Файлы:** `crates/mining_shared/src/ids.rs`, `types.rs`
 
@@ -492,5 +492,5 @@
 
 ## Текущий статус
 
-**Активная задача:** T1.1 — IDs и newtypes (Phase 1)
+**Активная задача:** T1.2 — Ошибки (EngineError с thiserror)
 **Фаза:** Phase 1

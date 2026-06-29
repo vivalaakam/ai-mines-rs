@@ -1,1 +1,3 @@
-// mining_shared: common types (ids, errors, types).
+// mining_shared: common types (ids, types).
+pub mod ids;
+pub mod types;
