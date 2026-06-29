@@ -148,15 +148,15 @@
 
 ### T2.2 — GameEngine trait и типы команд/запросов
 
-- [ ] `GameEngine` trait: apply, read, export_state.
-- [ ] `EngineCommand` enum: Tick, FastForwardToShiftEnd, StartNextShift,
+- [x] `GameEngine` trait: apply, read, export_state.
+- [x] `EngineCommand` enum: Tick, FastForwardToShiftEnd, StartNextShift,
   DevelopCell, AssignWorker, UnassignWorker, BuyWorker, MergeWorkers,
   BuyStorage, UpgradeStorage, AcceptOrder, DeclineOrder,
   SetOrderPriority, Save, DescendToLevel.
-- [ ] `EngineQuery` enum: GetCellInfo, GetLevelOverview, GetWorkers,
+- [x] `EngineQuery` enum: GetCellInfo, GetLevelOverview, GetWorkers,
   GetStorages, GetOrders, GetMoney, GetPhase, GetScoutedArea,
   GetReachableCells.
-- [ ] `ApplyResult` / `ReadResult`.
+- [x] `ApplyResult` / `ReadResult`.
 
 **Файлы:** `crates/mining_engine/src/lib.rs`, `commands.rs`, `queries.rs`
 
@@ -492,5 +492,5 @@
 
 ## Текущий статус
 
-**Активная задача:** T2.2 — GameEngine trait и типы команд/запросов (Phase 2)
+**Активная задача:** T2.3 — GameEngineImpl::new + from_state (Phase 2)
 **Фаза:** Phase 2

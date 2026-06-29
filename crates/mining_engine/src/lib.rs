@@ -1,6 +1,30 @@
 //! mining_engine: pure game logic, no Bevy/SQLite/render deps.
 //!
-//! T2.1 — состояние игры и конфиг новой игры. Trait/commands/queries/engine
-//! появляются в T2.2/T2.3.
+//! T2.2 — публичный контракт engine: `GameEngine` trait + типы команд/запросов.
+//! T2.3 добавит `GameEngineImpl` в `engine.rs`.
 
+pub mod commands;
+pub mod queries;
 pub mod state;
+
+pub use commands::{ApplyResult, EngineCommand, EngineEvent, ShiftCompletedReason};
+pub use queries::{
+    CellInfo, EngineQuery, LevelOverview, OrderView, ReadResult, StorageView, WorkerView,
+};
+pub use state::{EngineState, GamePhase, NewGameConfig};
+
+/// Публичный контракт engine (docs/engine-api.md:13-18).
+///
+/// Все мутации состояния — только через `apply`; `read` не мутирует и не
+/// досчитывает время (time-based механики обновляются только через
+/// `apply(Tick)`). Реализация — `GameEngineImpl` (T2.3, `engine.rs`).
+pub trait GameEngine {
+    /// Применить команду к состоянию. Синхронный.
+    fn apply(&mut self, command: EngineCommand) -> ApplyResult;
+
+    /// Только чтение; не мутирует состояние и не продвигает время.
+    fn read(&self, query: EngineQuery) -> ReadResult;
+
+    /// Снимок авторитетного состояния для сохранения через persistence adapter.
+    fn export_state(&self) -> EngineState;
+}
