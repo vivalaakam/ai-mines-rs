@@ -124,11 +124,11 @@
 
 ### T1.4 — Cell types и компоненты
 
-- [ ] `CellKind`: Empty, Deposit, Obstacle, StairsArea.
-- [ ] `CellComponent { kind: Resource|Rock, resource_id, initial_amount,
+- [x] `CellKind`: Empty, Deposit, Obstacle, StairsArea.
+- [x] `CellComponent { kind: Resource|Rock, resource_id, initial_amount,
   remaining_amount, ratio }`.
-- [ ] `CellVisibility`: Unknown, Scouted.
-- [ ] `CellAccessibility`: Unreachable, Reachable.
+- [x] `CellVisibility`: Unknown, Scouted.
+- [x] `CellAccessibility`: Unreachable, Reachable.
 
 **Файлы:** `crates/mining_shared/src/cell.rs`
 
@@ -492,5 +492,5 @@
 
 ## Текущий статус
 
-**Активная задача:** T1.4 — Cell types и компоненты
-**Фаза:** Phase 1
+**Активная задача:** T2.1 — EngineState и конфиги (Phase 2)
+**Фаза:** Phase 2
