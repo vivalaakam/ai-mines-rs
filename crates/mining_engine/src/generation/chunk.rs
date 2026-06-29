@@ -62,7 +62,7 @@ impl Chunk {
         // Индексация: cells[ly][lx] (y-внешний, x-внутренний).
         let cells: [[CellState; CHUNK_SIZE]; CHUNK_SIZE] = std::array::from_fn(|ly| {
             std::array::from_fn(|lx| {
-                let id = CellId::new(start_id.get() + (ly * CHUNK_SIZE + lx) as u32);
+                let id = CellId::new(start_id.get().saturating_add((ly * CHUNK_SIZE + lx) as u32));
                 CellState {
                     id,
                     level_id,
