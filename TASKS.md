@@ -108,8 +108,8 @@
 
 ### T1.2 — Ошибки
 
-- [ ] `EngineError` enum с thiserror.
-- [ ] Варианты: InvalidCommand, InvalidPhase, StorageFull, WorkerBusy,
+- [x] `EngineError` enum с thiserror.
+- [x] Варианты: InvalidCommand, InvalidPhase, StorageFull, WorkerBusy,
   CellOccupied, Unreachable, NotFound, InvalidState.
 
 **Файлы:** `crates/mining_shared/src/errors.rs`
@@ -492,5 +492,5 @@
 
 ## Текущий статус
 
-**Активная задача:** T1.2 — Ошибки (EngineError с thiserror)
+**Активная задача:** T1.3 — Ресурсы: определения
 **Фаза:** Phase 1
