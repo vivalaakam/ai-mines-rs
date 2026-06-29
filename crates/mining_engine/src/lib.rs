@@ -5,6 +5,7 @@
 
 pub mod commands;
 pub mod engine;
+pub mod generation;
 pub mod queries;
 pub mod state;
 
