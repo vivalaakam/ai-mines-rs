@@ -2,12 +2,12 @@
 //!
 //! Источник: docs/engine-api.md:175-217, TASKS.md T2.1.
 //!
-//! Подсостояния (LevelState/ChunkState/CellState/WorkerState/StorageState/
-//! OrderState/OrderRequirement) определены ниже как минимальные stub'ы,
+//! Подсостояния (LevelState/CellState/WorkerState/StorageState/OrderState/
+//! OrderRequirement) определены ниже как минимальные stub'ы,
 //! чтобы `EngineState` компилировался. Полные модели вводятся позже:
-//!   - ChunkState  → T3.2 (`generation/chunk.rs`)
+//!   - Chunk       → T3.2 (`generation/chunk.rs`) — уже введён
 //!   - LevelState  → T3.4 (`generation/level.rs`)
-//!   - CellState   → T3.2/T4.4
+//!   - CellState   → T3.2/T4.4 (поля готовы, наполнение — T4.4)
 //!   - WorkerState → T4.1 (`workers/model.rs`)
 //!   - StorageState→ T5.1 (`storage/model.rs`)
 //!   - OrderState/OrderRequirement → T6.1 (`orders/model.rs`)
@@ -26,6 +26,8 @@ use mining_shared::{
     ids::{CellId, LevelId, OrderId, ResourceId, StorageId, WorkerId},
     types::{CellCoord, ChunkCoord, Money, Tick},
 };
+
+use crate::generation::chunk::Chunk;
 
 /// Фаза смены (docs/engine-api.md:206-217).
 ///
@@ -57,9 +59,14 @@ pub struct EngineState {
     /// Открытые уровни, ключ = `LevelId` (= depth).
     pub levels: HashMap<LevelId, LevelState>,
     /// Сгенерированные чанки (lazy generation), ключ = (уровень, координата).
-    pub chunks: HashMap<(LevelId, ChunkCoord), ChunkState>,
-    /// Все клетки, ключ = `CellId`.
-    pub cells: HashMap<CellId, CellState>,
+    /// Источник истины по клеткам уровня.
+    pub chunks: HashMap<(LevelId, ChunkCoord), Chunk>,
+    /// Обратный индекс: CellId → (уровень, глобальная координата клетки).
+    /// Дублирует данные из `Chunk.cells` для O(1)-поиска по CellId; поддерживается
+    /// согласованно при генерации/мутациях (T3.3+).
+    pub cell_index: HashMap<CellId, (LevelId, CellCoord)>,
+    /// Счётчик следующих CellId (последовательная нумерация при генерации T3.3).
+    pub next_cell_id: u32,
     /// Работники, ключ = `WorkerId`.
     pub workers: HashMap<WorkerId, WorkerState>,
     /// Склады (per-resource), ключ = `StorageId`.
@@ -81,14 +88,6 @@ pub struct LevelState {
     pub start_cell: CellCoord,
     pub descent_cell: CellCoord,
     pub is_current: bool,
-}
-
-/// Заглушка чанка. Полная модель (`{ coord, cells: [[Cell; 32]; 32] }`) — T3.2.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct ChunkState {
-    pub level_id: LevelId,
-    pub coord: ChunkCoord,
-    pub generated: bool,
 }
 
 /// Заглушка клетки. Поля из docs/persistence.md:89-104 (таблица `cells`).
