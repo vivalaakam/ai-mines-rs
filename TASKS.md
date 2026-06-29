@@ -60,13 +60,13 @@
 
 ### T0.4 — docs/game-design.md
 
-- [ ] Концепция: idle mining, уровни, спуски, ресурсы.
-- [ ] 12 ресурсов (id, название, базовая редкость, мин. глубина).
-- [ ] Работники: уровни, merge 2→1, покупка, правило unlock.
-- [ ] Склады: per-resource, capacity sum, buy/upgrade.
-- [ ] Заказы: доступность, accepted обязателен, priority_based.
-- [ ] Смены: 300 ticks, фазы shift_running / shift_planning.
-- [ ] Карта: чанки 32×32, ленивая генерация, старт 3×3, спуск 3×3.
+- [x] Концепция: idle mining, уровни, спуски, ресурсы.
+- [x] 12 ресурсов (id, название, базовая редкость, мин. глубина).
+- [x] Работники: уровни, merge 2→1, покупка, правило unlock.
+- [x] Склады: per-resource, capacity sum, buy/upgrade.
+- [x] Заказы: доступность, accepted обязателен, priority_based.
+- [x] Смены: 300 ticks, фазы shift_running / shift_planning.
+- [x] Карта: чанки 32×32, ленивая генерация, старт 3×3, спуск 3×3.
 
 **Файлы:** `docs/game-design.md`
 
@@ -492,5 +492,5 @@
 
 ## Текущий статус
 
-**Активная задача:** T0.4 — docs/game-design.md
+**Активная задача:** T0.5 — docs/engine-api.md
 **Фаза:** Phase 0
