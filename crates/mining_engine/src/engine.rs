@@ -205,6 +205,10 @@ impl GameEngine for GameEngineImpl {
                     events: Vec::new(),
                 }
             }
+            EngineCommand::BuyWorker => crate::workers::management::buy_worker(&mut self.state),
+            EngineCommand::MergeWorkers { a, b } => {
+                crate::workers::management::merge_workers(&mut self.state, a, b)
+            }
             // Ponytail: прочие команды — Phase 4+ (T4.x/T5.x/T6.x/T7.x).
             _ => ApplyResult {
                 ok: false,
