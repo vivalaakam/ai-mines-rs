@@ -48,6 +48,7 @@ impl GameEngineImpl {
             cell_index: HashMap::new(),
             next_cell_id: 0,
             workers: HashMap::new(),
+            next_worker_id: 0,
             storages: HashMap::new(),
             orders: HashMap::new(),
             // Stone (ResourceId(1)) открыт с начала игры (MVP).

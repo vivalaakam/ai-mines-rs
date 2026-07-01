@@ -9,6 +9,7 @@ pub mod generation;
 pub mod queries;
 pub mod simulation;
 pub mod state;
+pub mod workers;
 
 pub use commands::{ApplyResult, EngineCommand, EngineEvent, ShiftCompletedReason};
 pub use engine::GameEngineImpl;

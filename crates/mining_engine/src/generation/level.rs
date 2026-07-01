@@ -233,6 +233,7 @@ mod tests {
             cell_index: HashMap::new(),
             next_cell_id: 0,
             workers: HashMap::new(),
+            next_worker_id: 0,
             storages: HashMap::new(),
             orders: HashMap::new(),
             unlocked_resources: HashSet::new(),

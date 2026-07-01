@@ -8,7 +8,7 @@
 //!   - Chunk       → T3.2 (`generation/chunk.rs`) — уже введён
 //!   - LevelState  → T3.4 (`generation/level.rs`)
 //!   - CellState   → T3.2/T4.4 (поля готовы, наполнение — T4.4)
-//!   - WorkerState → T4.1 (`workers/model.rs`)
+//!   - Worker      → T4.1 (`workers/model.rs`) — введена
 //!   - StorageState→ T5.1 (`storage/model.rs`)
 //!   - OrderState/OrderRequirement → T6.1 (`orders/model.rs`)
 //!
@@ -68,7 +68,9 @@ pub struct EngineState {
     /// Счётчик следующих CellId (последовательная нумерация при генерации T3.3).
     pub next_cell_id: u32,
     /// Работники, ключ = `WorkerId`.
-    pub workers: HashMap<WorkerId, WorkerState>,
+    pub workers: HashMap<WorkerId, Worker>,
+    /// Счётчик следующих WorkerId (T4.5 BuyWorker).
+    pub next_worker_id: u32,
     /// Склады (per-resource), ключ = `StorageId`.
     pub storages: HashMap<StorageId, StorageState>,
     /// Заказы, ключ = `OrderId`.
@@ -100,7 +102,7 @@ pub struct LevelState {
 
 /// Заглушка клетки. Поля из docs/persistence.md:89-104 (таблица `cells`).
 /// `occupied_by_worker` — производный индекс; источник истины —
-/// `WorkerState.assigned_cell`. Полная модель — T3.2/T4.4.
+/// `Worker.assigned_cell`. Полная модель — T3.2/T4.4.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CellState {
     pub id: CellId,
@@ -118,24 +120,10 @@ pub struct CellState {
     pub work_target: u64,
 }
 
-/// Состояние работника (Idle/Working/BlockedByStorage). T4.1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-pub enum WorkerStatus {
-    #[default]
-    Idle,
-    Working,
-    BlockedByStorage,
-}
-
-/// Заглушка работника. Поля из TASKS.md T4.1 + docs/persistence.md:134-141.
-/// Полная модель (скорость по уровню) — T4.1.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorkerState {
-    pub id: WorkerId,
-    pub level: u32,
-    pub status: WorkerStatus,
-    pub assigned_cell: Option<CellId>,
-}
+// Полная модель работника (`Worker`, `WorkerStatus`, `worker_speed`) введена в
+// T4.1 в `workers/model.rs`; переэкспортируется сюда, чтобы `crate::state::*`
+// оставался точкой импорта для queries.rs/engine.rs.
+pub use crate::workers::model::{Worker, WorkerStatus};
 
 /// Заглушка склада. Поля из docs/game-design.md:104-111, persistence.md:146-154.
 /// Полная модель (суммарная capacity per resource) — T5.1.
