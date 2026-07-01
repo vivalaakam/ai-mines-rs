@@ -237,9 +237,9 @@
 
 ### T4.1 — Worker model
 
-- [ ] `Worker { id, level, state: Idle|Working|BlockedByStorage }`.
-- [ ] Скорость разработки по уровню.
-- [ ] Тест: уровень → скорость.
+- [x] `Worker { id, level, state: Idle|Working|BlockedByStorage }`.
+- [x] Скорость разработки по уровню.
+- [x] Тест: уровень → скорость.
 
 **Файлы:** `crates/mining_engine/src/workers/model.rs`
 
@@ -492,5 +492,5 @@
 
 ## Текущий статус
 
-**Активная задача:** T4.1 — Worker model (Phase 4)
+**Активная задача:** T4.2 — Cell development cost (Phase 4)
 **Фаза:** Phase 4
