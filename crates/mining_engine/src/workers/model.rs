@@ -55,7 +55,9 @@ pub fn worker_speed(level: u32) -> u64 {
     if level == 0 {
         return 1;
     }
-    1u64 << (level - 1)
+    // ponytail: насыщаем сдвиг при level >= 64 (нереально, но дёшево и без panic).
+    let shift = (level - 1).min(63);
+    1u64 << shift
 }
 
 #[cfg(test)]
@@ -74,6 +76,9 @@ mod tests {
         assert!(worker_speed(2) > worker_speed(1));
         // Защита level==0.
         assert_eq!(worker_speed(0), 1);
+        // Насыщение сдвига: level>=64 не паникует, фиксируется на 2^63.
+        assert_eq!(worker_speed(64), 1u64 << 63);
+        assert_eq!(worker_speed(100), 1u64 << 63);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //!
 //! Источник: docs/engine-api.md:175-217, TASKS.md T2.1.
 //!
-//! Подсостояния (LevelState/CellState/WorkerState/StorageState/OrderState/
+//! Подсостояния (LevelState/CellState/Worker/StorageState/OrderState/
 //! OrderRequirement) определены ниже как минимальные stub'ы,
 //! чтобы `EngineState` компилировался. Полные модели вводятся позже:
 //!   - Chunk       → T3.2 (`generation/chunk.rs`) — уже введён
