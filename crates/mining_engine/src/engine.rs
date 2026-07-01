@@ -75,10 +75,8 @@ impl GameEngineImpl {
                 is_current: true,
             },
         );
-        // Достижимость стартового уровня (T3.5).
-        crate::simulation::reachability::refresh_reachable(&mut state, level_id);
-        // Видимость стартового уровня (T3.6) — после достижимости.
-        crate::simulation::visibility::refresh_scouted(&mut state, level_id);
+        // Достижимость + видимость + ленивая догенерация чанков до покрытия (T3.7).
+        crate::generation::lazy::ensure_coverage(&mut state, level_id);
 
         Self { state, config }
     }
@@ -151,10 +149,8 @@ impl GameEngine for GameEngineImpl {
                         is_current: true,
                     },
                 );
-                // Достижимость нового уровня (T3.5).
-                crate::simulation::reachability::refresh_reachable(&mut self.state, next_id);
-                // Видимость нового уровня (T3.6) — после достижимости.
-                crate::simulation::visibility::refresh_scouted(&mut self.state, next_id);
+                // Достижимость + видимость + ленивая догенерация до покрытия (T3.7).
+                crate::generation::lazy::ensure_coverage(&mut self.state, next_id);
                 ApplyResult {
                     ok: true,
                     error: None,
