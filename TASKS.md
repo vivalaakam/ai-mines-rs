@@ -216,9 +216,9 @@
 
 ### T3.6 — Visibility (scouted radius 5)
 
-- [ ] Все клетки в радиусе 5 от reachable → scouted.
-- [ ] При расширении reachable — расширение scouted.
-- [ ] Тест: радиус 5 корректно применяется.
+- [x] Все клетки в радиусе 5 от reachable → scouted.
+- [x] При расширении reachable — расширение scouted.
+- [x] Тест: радиус 5 корректно применяется.
 
 **Файлы:** `crates/mining_engine/src/simulation/visibility.rs`
 
@@ -492,5 +492,5 @@
 
 ## Текущий статус
 
-**Активная задача:** T3.6 — Visibility (scouted radius 5) (Phase 3)
+**Активная задача:** T3.7 — Lazy chunk generation (Phase 3)
 **Фаза:** Phase 3
