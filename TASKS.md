@@ -207,10 +207,10 @@
 
 ### T3.5 — Reachability / flood fill
 
-- [ ] BFS от входа уровня по проходимым клеткам.
-- [ ] `reachable_cells: HashSet<CellCoord>`.
-- [ ] При открытии клетки — пересчёт + раскрытие связных пустот.
-- [ ] Тест: flood fill корректно открывает связные пустоты.
+- [x] BFS от входа уровня по проходимым клеткам.
+- [x] `reachable_cells: HashSet<CellCoord>`.
+- [x] При открытии клетки — пересчёт + раскрытие связных пустот.
+- [x] Тест: flood fill корректно открывает связные пустоты.
 
 **Файлы:** `crates/mining_engine/src/simulation/reachability.rs`
 
@@ -492,5 +492,5 @@
 
 ## Текущий статус
 
-**Активная задача:** T3.5 — Reachability / flood fill (Phase 3)
+**Активная задача:** T3.6 — Visibility (scouted radius 5) (Phase 3)
 **Фаза:** Phase 3
