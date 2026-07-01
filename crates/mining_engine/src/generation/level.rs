@@ -236,6 +236,7 @@ mod tests {
             storages: HashMap::new(),
             orders: HashMap::new(),
             unlocked_resources: HashSet::new(),
+            reachable_cells: HashMap::new(),
         }
     }
 

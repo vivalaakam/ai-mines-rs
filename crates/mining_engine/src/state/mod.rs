@@ -75,6 +75,10 @@ pub struct EngineState {
     pub orders: HashMap<OrderId, OrderState>,
     /// Открытые игроком ресурсы (множество).
     pub unlocked_resources: HashSet<ResourceId>,
+    /// Достижимые клетки уровня (BFS от входа, T3.5), ключ = `LevelId`.
+    /// Источник истины для `GetReachableCells`; пересчитывается при открытии
+    /// клеток (T4.4). ponytail: полный пересчёт BFS.
+    pub reachable_cells: HashMap<LevelId, HashSet<CellCoord>>,
 }
 
 // ---- Минимальные stub'ы подсостояний (TODO T3.2/T4.1/T5.1/T6.1) ----------

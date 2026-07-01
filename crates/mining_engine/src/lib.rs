@@ -7,6 +7,7 @@ pub mod commands;
 pub mod engine;
 pub mod generation;
 pub mod queries;
+pub mod simulation;
 pub mod state;
 
 pub use commands::{ApplyResult, EngineCommand, EngineEvent, ShiftCompletedReason};
