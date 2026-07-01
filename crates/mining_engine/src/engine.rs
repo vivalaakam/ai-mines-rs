@@ -174,6 +174,37 @@ impl GameEngine for GameEngineImpl {
                     worker_id,
                 )
             }
+            EngineCommand::Tick { ticks_passed } => {
+                // Tick разрешён только в ShiftRunning.
+                if self.state.phase != GamePhase::ShiftRunning {
+                    return ApplyResult {
+                        ok: false,
+                        error: Some(EngineError::InvalidPhase),
+                        remaining_ticks: 0,
+                        events: Vec::new(),
+                    };
+                }
+                // T4.4: добыча за тики. Граница смены (300 ticks),
+                // remaining_ticks, AutosaveRequested — T7.1/T7.3.
+                crate::simulation::mining::run_mining_ticks(&mut self.state, ticks_passed);
+                ApplyResult {
+                    ok: true,
+                    error: None,
+                    remaining_ticks: 0,
+                    events: Vec::new(),
+                }
+            }
+            EngineCommand::DevelopCell { cell_id: _ } => {
+                // Добыча идёт по Working-работникам с target_cell (T4.3 assign уже
+                // запускает). DevelopCell — no-op для совместимости API;
+                // work_target/UI-полоска прогресса — T10.2.
+                ApplyResult {
+                    ok: true,
+                    error: None,
+                    remaining_ticks: 0,
+                    events: Vec::new(),
+                }
+            }
             // Ponytail: прочие команды — Phase 4+ (T4.x/T5.x/T6.x/T7.x).
             _ => ApplyResult {
                 ok: false,
