@@ -29,14 +29,19 @@ pub const STAIRS_AREA: usize = 3;
 /// Локальный центр чанка (используется для размещения зон 3×3).
 const LOCAL_CENTER: usize = CHUNK_SIZE / 2; // 16
 
-/// Размер уровня по глубине: `clamp(base · mult^(depth-1), max)`, нижняя граница 1.
+/// Размер уровня по глубине: `clamp(base · mult^(depth-1), max)`.
+///
+/// Нижняя граница 3: при `size < 3` угловой чанк зоны спуска совпадает со
+/// стартовым `(0,0)` (см. `create_level`), что нарушает требование «зона спуска
+/// в нецентральном чанке» (docs/game-design.md:198). `base_level_size` стоит
+/// держать `>= 3`; здесь минимум enforce'ится на случай `mult < 1` или малого base.
 pub fn level_size(depth: u32, base: u32, mult: f32, max: u32) -> u32 {
     let mut s = base as f64;
     for _ in 0..depth.saturating_sub(1) {
         s *= mult as f64;
     }
     let s = s.floor() as u32;
-    s.min(max).max(1)
+    s.min(max).max(3)
 }
 
 /// Создать уровень `level_id` в `state`: сгенерировать чанки, проложить коридор,
@@ -64,7 +69,7 @@ pub fn create_level(
         for ix in 0..size {
             let coord = ChunkCoord::new(ix as i32 - half, iy as i32 - half);
             let chunk_idx = iy * size + ix;
-            let start_id = CellId::new(base.saturating_add(chunk_idx * 1024));
+            let start_id = CellId::new(base.saturating_add(chunk_idx.saturating_mul(1024)));
             let chunk = generate_chunk(
                 &config.seed_phrase,
                 level_id,
@@ -82,7 +87,7 @@ pub fn create_level(
             state.chunks.insert((level_id, coord), chunk);
         }
     }
-    state.next_cell_id = base.saturating_add(size * size * 1024);
+    state.next_cell_id = base.saturating_add(size.saturating_mul(size).saturating_mul(1024));
 
     // Координаты центров зон (глобальные).
     let start_chunk = ChunkCoord::new(0, 0);
@@ -95,7 +100,7 @@ pub fn create_level(
     carve_corridor(state, level_id, start_center, descent_center, depth);
 
     // 3. Стартовая зона 3×3 в чанке (0,0): Empty/Scouted/Reachable.
-    set_zone(state, level_id, start_chunk, |c| {
+    set_zone(state, level_id, start_chunk, START_AREA, |c| {
         c.kind = CellKind::Empty;
         c.components = Vec::new();
         c.visibility = CellVisibility::Scouted;
@@ -105,7 +110,7 @@ pub fn create_level(
     });
 
     // 4. Зона спуска 3×3 в нецентральном угловом чанке: StairsArea/Unknown/Unreachable.
-    set_zone(state, level_id, stairs_chunk, |c| {
+    set_zone(state, level_id, stairs_chunk, STAIRS_AREA, |c| {
         c.kind = CellKind::StairsArea;
         c.components = Vec::new();
         c.visibility = CellVisibility::Unknown;
@@ -159,17 +164,18 @@ fn carve_corridor(
     }
 }
 
-/// Выставить зону `N × N` (START_AREA/STAIRS_AREA) вокруг локального центра
-/// чанка `chunk` через замыкание `f`.
+/// Выставить зону `n × n` вокруг локального центра чанка `chunk` через
+/// замыкание `f`. Инвариант: `n % 2 == 1` (чётное `n` сместит «центр»).
 fn set_zone(
     state: &mut EngineState,
     level: LevelId,
     chunk: ChunkCoord,
+    n: usize,
     f: impl Fn(&mut CellState),
 ) {
-    let origin = LOCAL_CENTER - START_AREA / 2; // 15 для N=3
-    for dy in 0..START_AREA {
-        for dx in 0..START_AREA {
+    let origin = LOCAL_CENTER - n / 2; // 15 для n=3
+    for dy in 0..n {
+        for dx in 0..n {
             let lx = origin + dx;
             let ly = origin + dy;
             if let Some(ch) = state.chunks.get_mut(&(level, chunk)) {

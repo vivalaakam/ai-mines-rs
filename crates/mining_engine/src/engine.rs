@@ -84,6 +84,12 @@ impl GameEngineImpl {
     /// cells.occupied_by_worker) — Phase 3+ (полные модели T3.2/T4.1 и
     /// persistence-restore T8.x).
     pub fn from_state(state: EngineState, config: NewGameConfig) -> Self {
+        // Инвариант: seed генерации в state и в config — одна и та же фраза.
+        // ponytail: только debug-проверка; полная валидация конфига/инвариантов — T8.x.
+        debug_assert_eq!(
+            config.seed_phrase, state.seed_phrase,
+            "from_state: config.seed_phrase must match state.seed_phrase"
+        );
         Self { state, config }
     }
 }
@@ -101,14 +107,20 @@ impl GameEngine for GameEngineImpl {
                         events: Vec::new(),
                     };
                 }
-                // Текущий уровень → next_depth = id+1 (или 1, если текущего нет).
-                let next_depth = self
-                    .state
-                    .levels
-                    .iter()
-                    .find(|(_, l)| l.is_current)
-                    .map(|(id, _)| id.get() + 1)
-                    .unwrap_or(1);
+                // Текущий уровень → next_depth = id+1. Если текущего нет —
+                // состояние повреждено (нет is_current), не создаём уровень 1
+                // поверх существующих молча.
+                let next_depth = match self.state.levels.iter().find(|(_, l)| l.is_current) {
+                    Some((id, _)) => id.get() + 1,
+                    None => {
+                        return ApplyResult {
+                            ok: false,
+                            error: Some(EngineError::InvalidState),
+                            remaining_ticks: 0,
+                            events: Vec::new(),
+                        };
+                    }
+                };
                 // ponytail: clearance gate (достижимость зоны спуска 3×3) —
                 // T3.5/T4; здесь уровень создаётся без проверки gate.
                 for l in self.state.levels.values_mut() {
