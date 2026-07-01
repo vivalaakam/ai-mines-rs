@@ -275,9 +275,9 @@
 
 ### T4.5 — Buy & merge workers
 
-- [ ] BuyWorker: за деньги, уровень = max(1, highestUnlocked - 2).
-- [ ] MergeWorkers: 2 свободных одного уровня → 1 следующего.
-- [ ] Тест: покупка, merge, правила unlock.
+- [x] BuyWorker: за деньги, уровень = max(1, highestUnlocked - 2).
+- [x] MergeWorkers: 2 свободных одного уровня → 1 следующего.
+- [x] Тест: покупка, merge, правила unlock.
 
 **Файлы:** `crates/mining_engine/src/workers/management.rs`
 
@@ -492,5 +492,5 @@
 
 ## Текущий статус
 
-**Активная задача:** T4.5 — Buy & merge workers (Phase 4)
-**Фаза:** Phase 4
+**Активная задача:** T5.1 — Storage model (Phase 5)
+**Фаза:** Phase 5
