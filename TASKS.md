@@ -245,10 +245,10 @@
 
 ### T4.2 — Cell development cost
 
-- [ ] Трудоёмкость = f(depth, distance_from_entrance, cell_kind,
+- [x] Трудоёмкость = f(depth, distance_from_entrance, cell_kind,
   resource_type).
-- [ ] Базовая трудоёмкость растёт с глубиной.
-- [ ] Тест: deeper level → higher cost; farther → higher.
+- [x] Базовая трудоёмкость растёт с глубиной.
+- [x] Тест: deeper level → higher cost; farther → higher.
 
 **Файлы:** `crates/mining_engine/src/simulation/cost.rs`
 
@@ -492,5 +492,5 @@
 
 ## Текущий статус
 
-**Активная задача:** T4.2 — Cell development cost (Phase 4)
+**Активная задача:** T4.3 — Worker assignment (Phase 4)
 **Фаза:** Phase 4
