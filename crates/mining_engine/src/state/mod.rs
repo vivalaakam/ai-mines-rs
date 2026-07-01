@@ -79,6 +79,10 @@ pub struct EngineState {
     /// Источник истины для `GetReachableCells`; пересчитывается при открытии
     /// клеток (T4.4). ponytail: полный пересчёт BFS.
     pub reachable_cells: HashMap<LevelId, HashSet<CellCoord>>,
+    /// Разведанные клетки уровня (радиус SCOUT_RADIUS от reachable, T3.6),
+    /// ключ = `LevelId`. Источник истины для `GetScoutedArea`; пересчитывается
+    /// после `refresh_reachable`. ponytail: полный пересчёт, накопление видимости.
+    pub scouted_cells: HashMap<LevelId, HashSet<CellCoord>>,
 }
 
 // ---- Минимальные stub'ы подсостояний (TODO T3.2/T4.1/T5.1/T6.1) ----------

@@ -53,6 +53,7 @@ impl GameEngineImpl {
             // Stone (ResourceId(1)) открыт с начала игры (MVP).
             unlocked_resources: HashSet::from([ResourceId::new(1)]),
             reachable_cells: HashMap::new(),
+            scouted_cells: HashMap::new(),
         };
 
         // Стартовый уровень 1.
@@ -76,6 +77,8 @@ impl GameEngineImpl {
         );
         // Достижимость стартового уровня (T3.5).
         crate::simulation::reachability::refresh_reachable(&mut state, level_id);
+        // Видимость стартового уровня (T3.6) — после достижимости.
+        crate::simulation::visibility::refresh_scouted(&mut state, level_id);
 
         Self { state, config }
     }
@@ -150,6 +153,8 @@ impl GameEngine for GameEngineImpl {
                 );
                 // Достижимость нового уровня (T3.5).
                 crate::simulation::reachability::refresh_reachable(&mut self.state, next_id);
+                // Видимость нового уровня (T3.6) — после достижимости.
+                crate::simulation::visibility::refresh_scouted(&mut self.state, next_id);
                 ApplyResult {
                     ok: true,
                     error: None,
@@ -194,7 +199,15 @@ impl GameEngine for GameEngineImpl {
                     },
                 })
             }
-            EngineQuery::GetScoutedArea { .. } => ReadResult::ScoutedArea(Vec::new()),
+            EngineQuery::GetScoutedArea { level_id } => ReadResult::ScoutedArea(
+                self.state
+                    .scouted_cells
+                    .get(&level_id)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
+            ),
             EngineQuery::GetReachableCells { level_id } => ReadResult::ReachableCells(
                 self.state
                     .reachable_cells
