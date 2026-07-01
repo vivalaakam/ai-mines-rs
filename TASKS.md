@@ -254,11 +254,11 @@
 
 ### T4.3 — Worker assignment
 
-- [ ] AssignWorker: валидация — клетка смежная с reachable, работник свободен,
+- [x] AssignWorker: валидация — клетка смежная с reachable, работник свободен,
   клетка не занята (для placement), max 4 на одну closed cell.
-- [ ] UnassignWorker: без штрафа, прогресс сохраняется.
-- [ ] Конфиг allowWorkerReassignmentDuringShift.
-- [ ] Тест: назначение, конфликт занятости, max 4.
+- [x] UnassignWorker: без штрафа, прогресс сохраняется.
+- [x] Конфиг allowWorkerReassignmentDuringShift.
+- [x] Тест: назначение, конфликт занятости, max 4.
 
 **Файлы:** `crates/mining_engine/src/workers/assignment.rs`
 
@@ -492,5 +492,5 @@
 
 ## Текущий статус
 
-**Активная задача:** T4.3 — Worker assignment (Phase 4)
+**Активная задача:** T4.4 — Tick-based mining (Phase 4)
 **Фаза:** Phase 4

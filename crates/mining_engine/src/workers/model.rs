@@ -20,14 +20,19 @@ pub enum WorkerStatus {
 
 /// Работник (docs/persistence.md:134-141).
 ///
-/// `assigned_cell` — клетка, занятая работником; источник истины для
-/// `CellState.occupied_by_worker` (docs/persistence.md:108).
+/// - `assigned_cell` — открытая достижимая клетка (placement), на которой
+///   стоит работник; источник истины для `CellState.occupied_by_worker`
+///   (docs/persistence.md:108, SYSTEM.md §9).
+/// - `target_cell` — закрытая Deposit-клетка, на разработку которой работник
+///   назначен (команда `AssignWorker` передаёт именно её). Равен `None`,
+///   пока работник свободен.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Worker {
     pub id: WorkerId,
     pub level: u32,
     pub state: WorkerStatus,
     pub assigned_cell: Option<CellId>,
+    pub target_cell: Option<CellId>,
 }
 
 impl Worker {
@@ -38,6 +43,7 @@ impl Worker {
             level,
             state: WorkerStatus::Idle,
             assigned_cell: None,
+            target_cell: None,
         }
     }
 
@@ -88,6 +94,7 @@ mod tests {
         assert_eq!(w.level, 3);
         assert_eq!(w.state, WorkerStatus::Idle);
         assert!(w.assigned_cell.is_none());
+        assert!(w.target_cell.is_none());
         assert_eq!(w.speed(), 4);
     }
 }

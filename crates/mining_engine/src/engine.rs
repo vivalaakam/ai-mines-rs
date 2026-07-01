@@ -159,6 +159,21 @@ impl GameEngine for GameEngineImpl {
                     events: Vec::new(),
                 }
             }
+            EngineCommand::AssignWorker { worker_id, cell_id } => {
+                crate::workers::assignment::assign_worker(
+                    &mut self.state,
+                    &self.config,
+                    worker_id,
+                    cell_id,
+                )
+            }
+            EngineCommand::UnassignWorker { worker_id } => {
+                crate::workers::assignment::unassign_worker(
+                    &mut self.state,
+                    &self.config,
+                    worker_id,
+                )
+            }
             // Ponytail: прочие команды — Phase 4+ (T4.x/T5.x/T6.x/T7.x).
             _ => ApplyResult {
                 ok: false,
