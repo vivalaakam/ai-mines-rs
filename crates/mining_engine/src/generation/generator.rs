@@ -150,7 +150,7 @@ fn pick_weighted(rng: &mut SeedRng, items: &[&ResourceDef]) -> ResourceId {
 /// Построить компоненты Deposit-клетки: 1 Rock (ratio 0.5) + по одному ресурсу
 /// (сумма resource-ratio = 0.5, поровну). Сумма ratio всех компонентов ≈ 1.0.
 /// Если ресурсов нет — только Rock с ratio 1.0.
-fn make_deposit_components(depth: u32, chosen: &[ResourceId]) -> Vec<CellComponent> {
+pub(crate) fn make_deposit_components(depth: u32, chosen: &[ResourceId]) -> Vec<CellComponent> {
     let rock_amt = rock_amount(depth);
     let res_amt = resource_amount(depth);
     let nres = chosen.len();

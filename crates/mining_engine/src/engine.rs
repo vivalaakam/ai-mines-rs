@@ -1,48 +1,44 @@
-//! T2.3 — реализация `GameEngineImpl`: фабрика + базовые apply/read заглушки.
+//! T2.3/T3.4 — реализация `GameEngineImpl`: фабрика + apply/read.
 //!
-//! Источник: docs/engine-api.md:9-24, TASKS.md T2.3.
+//! Источник: docs/engine-api.md:9-24, TASKS.md T2.3/T3.4.
 //!
-//! Ponytail: реальная обработка команд и генерация первого уровня
-//! появляются в Phase 3-7 (T3.1-T3.4, T4.x, T5.x, T6.x, T7.x). Здесь —
-//! минимальные заглушки, чтобы `GameEngine` компилировался и возвращал
-//! осмысленные пустые результаты для нетривиальных запросов.
+//! T3.4: `new` генерирует стартовый уровень 1, `apply` обрабатывает
+//! `DescendToLevel`, `read` `GetLevelOverview` возвращает реальные данные.
+//! Прочие команды/запросы — заглушки до Phase 4+.
 
 use std::collections::{HashMap, HashSet};
 
 use mining_shared::{
     cell::{CellAccessibility, CellKind, CellVisibility},
     errors::EngineError,
-    ids::ResourceId,
+    ids::{LevelId, ResourceId},
     types::{CellCoord, Money, Tick},
 };
 
 use crate::GameEngine;
 use crate::commands::{ApplyResult, EngineCommand};
+use crate::generation::level::{create_level, level_size};
 use crate::queries::{CellInfo, EngineQuery, LevelOverview, ReadResult};
-use crate::state::{EngineState, GamePhase, NewGameConfig};
+use crate::state::{EngineState, GamePhase, LevelState, NewGameConfig};
 
 /// Реализация `GameEngine` (docs/engine-api.md:20-23).
 ///
-/// Хранит только авторитетное состояние. `NewGameConfig` НЕ сохраняется:
-/// генератор уровней (Phase 3) будет принимать конфиг явно при первом
-/// запуске; хранение неиспользуемого поля здесь дало бы `dead_code`.
-/// ponytail: при появлении генератора (T3.1) — пересмотреть, хранить ли
-/// config для ленивого догенерирования чанков.
+/// Хранит авторитетное состояние и `NewGameConfig` (нужен для ленивого
+/// создания следующих уровней в `DescendToLevel`).
 pub struct GameEngineImpl {
     state: EngineState,
+    config: NewGameConfig,
 }
 
 impl GameEngineImpl {
     /// Создать engine для новой игры из `NewGameConfig`.
     ///
-    /// Ponytail: реальная генерация стартового уровня 1 (стартовая зона 3×3,
-    /// область 5×5 чанков, начальные работники, стартовый `unlocked_resources`)
-    /// — Phase 3 (T3.1-T3.4) и T4.1. Здесь `new` создаёт минимальное пустое
-    /// состояние: пустые коллекции, tick=0, phase=ShiftRunning, money=0,
-    /// generator_version=1.
+    /// Генерирует стартовый уровень 1 (`create_level`), добавляет его в
+    /// `state.levels` с `is_current=true` и открывает Stone
+    /// (`ResourceId::new(1)`) в `unlocked_resources`.
     pub fn new(config: NewGameConfig) -> Self {
-        let state = EngineState {
-            seed_phrase: config.seed_phrase,
+        let mut state = EngineState {
+            seed_phrase: config.seed_phrase.clone(),
             generator_version: 1,
             tick: Tick::new(0),
             phase: GamePhase::default(), // ShiftRunning
@@ -54,43 +50,107 @@ impl GameEngineImpl {
             workers: HashMap::new(),
             storages: HashMap::new(),
             orders: HashMap::new(),
-            // ponytail: стартовый unlocked resource (Stone=ResourceId(1)) —
-            // вводится вместе с генерацией T3.x; пока пусто.
-            unlocked_resources: HashSet::<ResourceId>::new(),
+            // Stone (ResourceId(1)) открыт с начала игры (MVP).
+            unlocked_resources: HashSet::from([ResourceId::new(1)]),
         };
-        Self { state }
+
+        // Стартовый уровень 1.
+        let level_id = LevelId::new(1);
+        let (start_cell, descent_cell) = create_level(&mut state, level_id, &config);
+        let size = level_size(
+            1,
+            config.base_level_size,
+            config.level_size_multiplier,
+            config.max_level_size,
+        );
+        state.levels.insert(
+            level_id,
+            LevelState {
+                id: level_id,
+                size,
+                start_cell,
+                descent_cell,
+                is_current: true,
+            },
+        );
+
+        Self { state, config }
     }
 
-    /// Восстановить engine из готового авторитетного состояния.
+    /// Восстановить engine из готового авторитетного состояния + конфиг.
     ///
     /// Ponytail: валидация инвариантов (phase ∈ {ShiftRunning, ShiftPlanning},
     /// generator_version > 0, согласованность workers.assigned_cell ↔
     /// cells.occupied_by_worker) — Phase 3+ (полные модели T3.2/T4.1 и
-    /// persistence-restore T8.x); сейчас единственные производители
-    /// `EngineState` — `new()` и `export_state()` (round-trip).
-    pub fn from_state(state: EngineState) -> Self {
-        Self { state }
+    /// persistence-restore T8.x).
+    pub fn from_state(state: EngineState, config: NewGameConfig) -> Self {
+        Self { state, config }
     }
 }
 
 impl GameEngine for GameEngineImpl {
-    fn apply(&mut self, _command: EngineCommand) -> ApplyResult {
-        // Ponytail: реальная обработка команд — Phase 3-7. Заглушка
-        // отклоняет все команды как InvalidCommand (команда не реализована
-        // в текущей фазе проекта). remaining_ticks=0: команда отклонена,
-        // ни один тик не обработан.
-        ApplyResult {
-            ok: false,
-            error: Some(EngineError::InvalidCommand),
-            remaining_ticks: 0,
-            events: Vec::new(),
+    fn apply(&mut self, command: EngineCommand) -> ApplyResult {
+        match command {
+            EngineCommand::DescendToLevel => {
+                // Разрешено только в ShiftPlanning.
+                if self.state.phase != GamePhase::ShiftPlanning {
+                    return ApplyResult {
+                        ok: false,
+                        error: Some(EngineError::InvalidPhase),
+                        remaining_ticks: 0,
+                        events: Vec::new(),
+                    };
+                }
+                // Текущий уровень → next_depth = id+1 (или 1, если текущего нет).
+                let next_depth = self
+                    .state
+                    .levels
+                    .iter()
+                    .find(|(_, l)| l.is_current)
+                    .map(|(id, _)| id.get() + 1)
+                    .unwrap_or(1);
+                // ponytail: clearance gate (достижимость зоны спуска 3×3) —
+                // T3.5/T4; здесь уровень создаётся без проверки gate.
+                for l in self.state.levels.values_mut() {
+                    l.is_current = false;
+                }
+                let next_id = LevelId::new(next_depth);
+                let (start_cell, descent_cell) =
+                    create_level(&mut self.state, next_id, &self.config);
+                let size = level_size(
+                    next_depth,
+                    self.config.base_level_size,
+                    self.config.level_size_multiplier,
+                    self.config.max_level_size,
+                );
+                self.state.levels.insert(
+                    next_id,
+                    LevelState {
+                        id: next_id,
+                        size,
+                        start_cell,
+                        descent_cell,
+                        is_current: true,
+                    },
+                );
+                ApplyResult {
+                    ok: true,
+                    error: None,
+                    remaining_ticks: 0,
+                    events: Vec::new(),
+                }
+            }
+            // Ponytail: прочие команды — Phase 4+ (T4.x/T5.x/T6.x/T7.x).
+            _ => ApplyResult {
+                ok: false,
+                error: Some(EngineError::InvalidCommand),
+                remaining_ticks: 0,
+                events: Vec::new(),
+            },
         }
     }
 
     fn read(&self, query: EngineQuery) -> ReadResult {
-        // Ponytail: полный read по реальному состоянию — Phase 3-7.
-        // Тривиальные запросы (GetMoney, GetPhase) возвращают реальное
-        // значение из state; остальные — пустые/умолчания.
         match query {
             EngineQuery::GetMoney => ReadResult::Money(self.state.money),
             EngineQuery::GetPhase => ReadResult::Phase(self.state.phase),
@@ -98,16 +158,23 @@ impl GameEngine for GameEngineImpl {
             EngineQuery::GetStorages => ReadResult::Storages(Vec::new()),
             EngineQuery::GetOrders => ReadResult::Orders(Vec::new()),
             EngineQuery::GetCellInfo { .. } => {
-                // Ponytail: реальный CellInfo — T3.2/T4.4. Пока дефолт.
+                // Ponytail: реальный CellInfo — T4.4. Пока дефолт.
                 ReadResult::CellInfo(default_cell_info())
             }
             EngineQuery::GetLevelOverview { level_id } => {
-                // Ponytail: реальный обзор уровня — T3.4. Пока заглушка.
-                ReadResult::LevelOverview(LevelOverview {
-                    id: level_id,
-                    size: 0,
-                    start_cell: CellCoord::new(0, 0),
-                    descent_cell: CellCoord::new(0, 0),
+                ReadResult::LevelOverview(match self.state.levels.get(&level_id) {
+                    Some(l) => LevelOverview {
+                        id: l.id,
+                        size: l.size,
+                        start_cell: l.start_cell,
+                        descent_cell: l.descent_cell,
+                    },
+                    None => LevelOverview {
+                        id: level_id,
+                        size: 0,
+                        start_cell: CellCoord::new(0, 0),
+                        descent_cell: CellCoord::new(0, 0),
+                    },
                 })
             }
             EngineQuery::GetScoutedArea { .. } => ReadResult::ScoutedArea(Vec::new()),
@@ -120,7 +187,7 @@ impl GameEngine for GameEngineImpl {
     }
 }
 
-/// Клетка по умолчанию для заглушки `GetCellInfo` (ponytail: T3.2/T4.4).
+/// Клетка по умолчанию для заглушки `GetCellInfo` (ponytail: T4.4).
 fn default_cell_info() -> CellInfo {
     CellInfo {
         kind: CellKind::Empty,
