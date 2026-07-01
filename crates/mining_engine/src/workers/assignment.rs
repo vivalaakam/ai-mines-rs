@@ -118,7 +118,7 @@ pub fn assign_worker(
     // Применяем: placement_id + занятость placement, состояние работника.
     let placement_id = cell_by_coord(state, level, placement_coord)
         .map(|c| c.id)
-        .unwrap();
+        .expect("placement_coord валиден из цикла выше");
     if let Some(pc) = cell_by_coord_mut(state, level, placement_coord) {
         pc.occupied_by_worker = Some(worker_id);
     }
@@ -477,5 +477,126 @@ mod tests {
         state.phase = GamePhase::ShiftPlanning;
         let r = assign_worker(&mut state, &deny_cfg(), wid2, target);
         assert!(r.ok);
+    }
+
+    // ---- Error-ветки assign (review T4.3: покрытие заявлено, но не тестировано) ---
+
+    #[test]
+    fn assign_non_deposit_rejected() {
+        // (0,0) — Empty (не Deposit); assign на неё → InvalidCommand.
+        let (mut state, _lvl, _target, placement) = build_state(&[CellCoord::new(0, 0)]);
+        let wid = WorkerId::new(1);
+        state.workers.insert(wid, Worker::new(wid, 1));
+        let r = assign_worker(&mut state, &allow_cfg(), wid, placement);
+        assert_eq!(r.error, Some(EngineError::InvalidCommand));
+    }
+
+    #[test]
+    fn assign_unknown_worker_not_found() {
+        let (mut state, _lvl, target, _placement) = build_state(&[CellCoord::new(0, 0)]);
+        let r = assign_worker(&mut state, &allow_cfg(), WorkerId::new(999), target);
+        assert_eq!(r.error, Some(EngineError::NotFound));
+    }
+
+    #[test]
+    fn assign_unknown_cell_not_found() {
+        let (mut state, _lvl, _target, _placement) = build_state(&[CellCoord::new(0, 0)]);
+        let wid = WorkerId::new(1);
+        state.workers.insert(wid, Worker::new(wid, 1));
+        let r = assign_worker(&mut state, &allow_cfg(), wid, CellId::new(999_999));
+        assert_eq!(r.error, Some(EngineError::NotFound));
+    }
+
+    // ---- Error-ветки unassign ---------------------------------------------------
+
+    #[test]
+    fn unassign_unknown_worker_not_found() {
+        let (mut state, _lvl, _target, _placement) = build_state(&[CellCoord::new(0, 0)]);
+        let r = unassign_worker(&mut state, &allow_cfg(), WorkerId::new(999));
+        assert_eq!(r.error, Some(EngineError::NotFound));
+    }
+
+    #[test]
+    fn unassign_idle_worker_invalid() {
+        let (mut state, _lvl, _target, _placement) = build_state(&[CellCoord::new(0, 0)]);
+        let wid = WorkerId::new(1);
+        state.workers.insert(wid, Worker::new(wid, 1)); // свободен
+        let r = unassign_worker(&mut state, &allow_cfg(), wid);
+        assert_eq!(r.error, Some(EngineError::InvalidCommand));
+    }
+
+    #[test]
+    fn unassign_phase_gate_during_shift_when_disallowed() {
+        // Назначаем в ShiftPlanning, затем ShiftRunning+deny → unassign запрещён.
+        let (mut state, _lvl, target, _placement) = build_state(&[CellCoord::new(0, 0)]);
+        let wid = WorkerId::new(1);
+        state.workers.insert(wid, Worker::new(wid, 1));
+        assign_worker(&mut state, &allow_cfg(), wid, target);
+
+        state.phase = GamePhase::ShiftRunning;
+        let r = unassign_worker(&mut state, &deny_cfg(), wid);
+        assert_eq!(r.error, Some(EngineError::InvalidPhase));
+        // Назначение не снято.
+        assert_eq!(state.workers.get(&wid).unwrap().target_cell, Some(target));
+    }
+
+    // ---- Cross-chunk placement (граница чанка) ----------------------------------
+
+    #[test]
+    fn assign_cross_chunk_placement() {
+        // target (31,0) в чанке (0,0); placement (32,0) в чанке (1,0).
+        let (mut state, lvl, _target, _placement) = build_state(&[CellCoord::new(32, 0)]);
+        // Догенерируем чанк (1,0), id от 1024.
+        let chunk1 = Chunk::empty(lvl, ChunkCoord::new(1, 0), CellId::new(1024));
+        state.chunks.insert((lvl, ChunkCoord::new(1, 0)), chunk1);
+        for ly in 0..32 {
+            for lx in 0..32 {
+                let c = state
+                    .chunks
+                    .get(&(lvl, ChunkCoord::new(1, 0)))
+                    .unwrap()
+                    .cell(lx, ly);
+                state.cell_index.insert(c.id, (lvl, c.coord));
+            }
+        }
+        state.next_cell_id = 2048;
+        // Deposit-цель в (31,0).
+        {
+            let ch = state.chunks.get_mut(&(lvl, ChunkCoord::new(0, 0))).unwrap();
+            ch.cell_mut(31, 0).kind = CellKind::Deposit;
+        }
+        let target = state
+            .chunks
+            .get(&(lvl, ChunkCoord::new(0, 0)))
+            .unwrap()
+            .cell(31, 0)
+            .id;
+        let wid = WorkerId::new(1);
+        state.workers.insert(wid, Worker::new(wid, 1));
+
+        let r = assign_worker(&mut state, &allow_cfg(), wid, target);
+        assert!(r.ok);
+
+        // Placement = (32,0) в чанке (1,0).
+        let placement_expected = state
+            .chunks
+            .get(&(lvl, ChunkCoord::new(1, 0)))
+            .unwrap()
+            .cell(0, 0)
+            .id;
+        let w = state.workers.get(&wid).unwrap();
+        assert_eq!(w.target_cell, Some(target));
+        assert_eq!(w.assigned_cell, Some(placement_expected));
+
+        let (plx, ply) = local_of(CellCoord::new(32, 0));
+        assert_eq!(
+            state
+                .chunks
+                .get(&(lvl, ChunkCoord::new(1, 0)))
+                .unwrap()
+                .cell(plx, ply)
+                .occupied_by_worker,
+            Some(wid)
+        );
     }
 }
