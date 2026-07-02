@@ -13,8 +13,9 @@ use mining_engine::{
 };
 use mining_persistence_sqlite::PersistenceAdapter;
 use mining_shared::{
-    cell::{CellAccessibility, CellKind, CellVisibility},
+    cell::{CellAccessibility, CellKind, CellVisibility, ComponentKind},
     ids::{CellId, LevelId, WorkerId},
+    resources::resource_by_id,
     types::CellCoord,
 };
 
@@ -126,6 +127,7 @@ struct MapInputState {
     press_worker: Option<WorkerId>,
     press_camera: Option<Vec2>,
     dragging_worker: Option<WorkerId>,
+    hovered_cell: Option<CellCoord>,
 }
 
 #[derive(Resource, Default)]
@@ -150,6 +152,12 @@ struct MapWorker {
 
 #[derive(Component)]
 struct HudText;
+
+#[derive(Component)]
+struct DepositTooltipRoot;
+
+#[derive(Component)]
+struct DepositTooltipText;
 
 #[derive(Component)]
 struct MergeModalRoot;
@@ -209,6 +217,7 @@ impl Plugin for MiningAppPlugin {
                 (
                     setup_camera,
                     spawn_hud,
+                    spawn_deposit_tooltip,
                     spawn_merge_modal,
                     spawn_ui_actions,
                     center_camera_on_start,
@@ -219,6 +228,8 @@ impl Plugin for MiningAppPlugin {
                 (
                     camera_controls,
                     map_interaction,
+                    update_map_hover,
+                    sync_deposit_tooltip,
                     merge_modal_clicks,
                     sync_merge_modal,
                     keyboard_input_to_commands,
@@ -277,6 +288,34 @@ fn spawn_hud(mut commands: Commands) {
                 },
                 TextColor(Color::srgb(0.92, 0.92, 0.95)),
                 HudText,
+            ));
+        });
+}
+
+fn spawn_deposit_tooltip(mut commands: Commands) {
+    commands
+        .spawn((
+            DepositTooltipRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                padding: UiRect::axes(Val::Px(8.0), Val::Px(6.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                ..default()
+            },
+            Visibility::Hidden,
+            GlobalZIndex(50),
+            BackgroundColor(Color::srgba(0.08, 0.08, 0.1, 0.94)),
+            BorderColor::all(Color::srgb(0.48, 0.48, 0.54)),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Text::new(""),
+                TextFont {
+                    font_size: FontSize::Px(13.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.94, 0.94, 0.98)),
+                DepositTooltipText,
             ));
         });
 }
@@ -1069,6 +1108,113 @@ fn deposit_at_cell(
     view.cells.iter().find(|c| {
         c.coord == coord && c.kind == CellKind::Deposit && c.visibility == CellVisibility::Scouted
     })
+}
+
+fn deposit_tooltip_text(cell: &mining_engine::read::LevelViewCell) -> Option<String> {
+    let mut lines = Vec::new();
+    for comp in &cell.components {
+        if comp.kind != ComponentKind::Resource || comp.remaining_amount == 0 {
+            continue;
+        }
+        let name = comp
+            .resource_id
+            .and_then(resource_by_id)
+            .map(|r| r.name)
+            .unwrap_or("Resource");
+        lines.push(format!("{name}: {}", comp.remaining_amount));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+fn update_map_hover(
+    window: Query<&Window, With<PrimaryWindow>>,
+    camera: Res<MapCamera>,
+    engine: Res<EngineResource>,
+    mut input: ResMut<MapInputState>,
+    modal: Query<&Visibility, With<MergeModalRoot>>,
+) {
+    input.hovered_cell = None;
+    let Ok(window) = window.single() else {
+        return;
+    };
+    if modal.single().is_ok_and(|v| *v == Visibility::Visible) {
+        return;
+    }
+    let Some(cursor) = window.cursor_position() else {
+        return;
+    };
+    if cursor.x >= window.width() - SIDEBAR_WIDTH {
+        return;
+    }
+
+    let tile = effective_tile_size(window);
+    let coord = cursor_to_cell(cursor, &camera, window, tile);
+    let level_id = engine.current_level();
+    let viewport = viewport_for_window(&camera, window);
+    let ReadResult::LevelView(view) = engine
+        .engine
+        .read(EngineQuery::GetLevelView { level_id, viewport })
+    else {
+        return;
+    };
+
+    let Some(cell) = deposit_at_cell(&view, coord) else {
+        return;
+    };
+    if deposit_tooltip_text(cell).is_some() {
+        input.hovered_cell = Some(coord);
+    }
+}
+
+fn sync_deposit_tooltip(
+    input: Res<MapInputState>,
+    engine: Res<EngineResource>,
+    camera: Res<MapCamera>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    mut tooltip: Query<(&mut Node, &mut Visibility), With<DepositTooltipRoot>>,
+    mut text: Query<&mut Text, With<DepositTooltipText>>,
+) {
+    let Ok(window) = window.single() else {
+        return;
+    };
+    let Ok((mut node, mut visibility)) = tooltip.single_mut() else {
+        return;
+    };
+
+    let Some(coord) = input.hovered_cell else {
+        *visibility = Visibility::Hidden;
+        return;
+    };
+
+    let level_id = engine.current_level();
+    let viewport = viewport_for_window(&camera, window);
+    let ReadResult::LevelView(view) = engine
+        .engine
+        .read(EngineQuery::GetLevelView { level_id, viewport })
+    else {
+        *visibility = Visibility::Hidden;
+        return;
+    };
+
+    let Some(cell) = deposit_at_cell(&view, coord) else {
+        *visibility = Visibility::Hidden;
+        return;
+    };
+    let Some(label) = deposit_tooltip_text(cell) else {
+        *visibility = Visibility::Hidden;
+        return;
+    };
+
+    *visibility = Visibility::Visible;
+    if let Some(cursor) = window.cursor_position() {
+        let max_left = (window.width() - SIDEBAR_WIDTH - 140.0).max(0.0);
+        let max_top = (window.height() - 72.0).max(0.0);
+        node.left = Val::Px(cursor.x.clamp(8.0, max_left) + 12.0);
+        node.top = Val::Px(cursor.y.clamp(8.0, max_top) + 12.0);
+    }
+    if let Ok(mut line) = text.single_mut() {
+        *line = Text::new(label);
+    }
 }
 
 fn keyboard_input_to_commands(
