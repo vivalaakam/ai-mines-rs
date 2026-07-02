@@ -101,8 +101,16 @@ fn get_level_view_returns_scouted_and_unknown_cells() {
     }) else {
         panic!("expected LevelView");
     };
-    assert!(view.cells.iter().any(|c| c.visibility == CellVisibility::Scouted));
-    assert!(view.cells.iter().any(|c| c.visibility == CellVisibility::Unknown));
+    assert!(
+        view.cells
+            .iter()
+            .any(|c| c.visibility == CellVisibility::Scouted)
+    );
+    assert!(
+        view.cells
+            .iter()
+            .any(|c| c.visibility == CellVisibility::Unknown)
+    );
 }
 
 #[test]
@@ -116,7 +124,10 @@ fn buy_worker_deploys_onto_map() {
     };
     assert_eq!(snapshot.workers.len(), before + 1);
     let worker = snapshot.workers.last().expect("new worker");
-    assert!(worker.assigned_cell.is_some(), "deployed worker needs placement");
+    assert!(
+        worker.assigned_cell.is_some(),
+        "deployed worker needs placement"
+    );
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::{
 };
 
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
+use bevy::window::{MonitorSelection, PrimaryWindow, WindowMode, WindowPlugin};
 use mining_engine::{
     ApplyResult, EngineCommand, EngineEvent, EngineQuery, GameEngine, GameEngineImpl, LevelView,
     ReadResult, Viewport,
@@ -162,7 +162,13 @@ impl Plugin for MiningAppPlugin {
 
 fn main() {
     App::new()
-        .add_plugins(DefaultPlugins)
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                mode: WindowMode::BorderlessFullscreen(MonitorSelection::Primary),
+                ..default()
+            }),
+            ..default()
+        }))
         .add_plugins(MiningAppPlugin)
         .run();
 }
@@ -416,10 +422,7 @@ fn map_pointer_input(
     let Some(cursor) = window.cursor_position() else {
         return;
     };
-    let world = Vec2::new(
-        camera.x + cursor.x,
-        camera.y + (window.height() - cursor.y),
-    );
+    let world = Vec2::new(camera.x + cursor.x, camera.y + (window.height() - cursor.y));
     let cell = CellCoord::new(
         (world.x / TILE_SIZE).floor() as i32,
         (world.y / TILE_SIZE).floor() as i32,
