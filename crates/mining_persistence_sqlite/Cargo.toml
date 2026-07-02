@@ -7,3 +7,8 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+mining_engine = { version = "0.1.0", path = "../mining_engine" }
+mining_shared = { version = "0.1.0", path = "../mining_shared" }
+rusqlite = "0.40.1"

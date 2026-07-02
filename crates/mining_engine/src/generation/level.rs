@@ -218,6 +218,7 @@ mod tests {
             level_size_multiplier: 1.10,
             max_level_size: 100,
             allow_worker_reassignment_during_shift: true,
+            balance: crate::state::BalanceConfig::default(),
         }
     }
 

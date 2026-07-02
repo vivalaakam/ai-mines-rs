@@ -18,7 +18,7 @@
 pub mod cell_access;
 pub mod config;
 
-pub use config::NewGameConfig;
+pub use config::{BalanceConfig, NewGameConfig};
 
 use std::collections::{HashMap, HashSet};
 

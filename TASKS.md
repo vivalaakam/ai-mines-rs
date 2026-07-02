@@ -8,10 +8,10 @@
 
 ## Легенда статусов
 
-- [ ] — не начато
-- [~] — в работе
-- [x] — завершено (коммит сделан)
-- [!] — заблокировано / вопрос
+- `[ ]` — не начато
+- `[~]` — в работе
+- `[x]` — завершено (коммит сделан)
+- `[!]` — заблокировано / вопрос
 
 ---
 
@@ -287,26 +287,26 @@
 
 ### T5.1 — Storage model
 
-- [ ] `Storage { id, resource_id, level, capacity, stored_amount }`.
-- [ ] Per-resource. Capacity суммируется по складам ресурса.
-- [ ] Тест: суммарная вместимость.
+- [x] `Storage { id, resource_id, level, capacity, stored_amount }`.
+- [x] Per-resource. Capacity суммируется по складам ресурса.
+- [x] Тест: суммарная вместимость.
 
 **Файлы:** `crates/mining_engine/src/storage/model.rs`
 
 ### T5.2 — Buy & upgrade storage
 
-- [ ] BuyStorage: новый склад для ресурса.
-- [ ] UpgradeStorage: увеличить level → увеличить capacity.
-- [ ] Тест: покупка, улучшение, capacity grow.
+- [x] BuyStorage: новый склад для ресурса.
+- [x] UpgradeStorage: увеличить level → увеличить capacity.
+- [x] Тест: покупка, улучшение, capacity grow.
 
 **Файлы:** `crates/mining_engine/src/storage/management.rs`
 
 ### T5.3 — Storage-full logic
 
-- [ ] При добыче: проверка free capacity per resource.
-- [ ] Ресурс не добывается если склад полон.
-- [ ] Остальные ресурсы продолжают добываться.
-- [ ] Тест: partial storage, full storage.
+- [x] При добыче: проверка free capacity per resource.
+- [x] Ресурс не добывается если склад полон.
+- [x] Остальные ресурсы продолжают добываться.
+- [x] Тест: partial storage, full storage.
 
 **Файлы:** `crates/mining_engine/src/storage/availability.rs`
 
@@ -316,27 +316,27 @@
 
 ### T6.1 — Order generation
 
-- [ ] `Order { id, requirements, reward_money, state, expires_at_tick,
+- [x] `Order { id, requirements, reward_money, state, expires_at_tick,
   priority }`.
-- [ ] Генерация заказов (time-limited, dynamic price range).
-- [ ] Тест: генерация, expiration.
+- [x] Генерация заказов (time-limited, dynamic price range).
+- [x] Тест: генерация, expiration.
 
 **Файлы:** `crates/mining_engine/src/orders/model.rs`
 
 ### T6.2 — Accept / decline / complete
 
-- [ ] AcceptOrder: если ресурсы есть → instant complete (списания + деньги).
+- [x] AcceptOrder: если ресурсы есть → instant complete (списания + деньги).
   Если нет → accepted (обязателен).
-- [ ] DeclineOrder: только из available.
-- [ ] Тест: instant complete, accepted mandatory.
+- [x] DeclineOrder: только из available.
+- [x] Тест: instant complete, accepted mandatory.
 
 **Файлы:** `crates/mining_engine/src/orders/management.rs`
 
 ### T6.3 — Shift-end allocation
 
-- [ ] В конце смены: распределение ресурсов между active orders.
-- [ ] priority_based mode.
-- [ ] Тест: распределение по приоритету, partial fulfillment.
+- [x] В конце смены: распределение ресурсов между active orders.
+- [x] priority_based mode.
+- [x] Тест: распределение по приоритету, partial fulfillment.
 
 **Файлы:** `crates/mining_engine/src/orders/allocation.rs`
 
@@ -346,29 +346,29 @@
 
 ### T7.1 — Tick system
 
-- [ ] `apply(Tick { ticks_passed })`.
-- [ ] 1 tick = 1 секунда. 1 смена = 300 ticks.
-- [ ] Не перескакивать через смену: обработать до конца смены,
+- [x] `apply(Tick { ticks_passed })`.
+- [x] 1 tick = 1 секунда. 1 смена = 300 ticks.
+- [x] Не перескакивать через смену: обработать до конца смены,
   вернуть remainingTicks.
-- [ ] Тест: tick до границы смены, через границу.
+- [x] Тест: tick до границы смены, через границу.
 
 **Файлы:** `crates/mining_engine/src/time/tick.rs`
 
 ### T7.2 — Phase management
 
-- [ ] GamePhase: ShiftRunning, ShiftPlanning.
-- [ ] FastForwardToShiftEnd: только оставшиеся тики текущей смены.
-- [ ] StartNextShift: только из ShiftPlanning.
-- [ ] Запрет management commands в ShiftRunning.
-- [ ] Тест: переход фаз, запреты.
+- [x] GamePhase: ShiftRunning, ShiftPlanning.
+- [x] FastForwardToShiftEnd: только оставшиеся тики текущей смены.
+- [x] StartNextShift: только из ShiftPlanning.
+- [x] Запрет management commands в ShiftRunning.
+- [x] Тест: переход фаз, запреты.
 
 **Файлы:** `crates/mining_engine/src/time/phase.rs`
 
 ### T7.3 — Autosave event
 
-- [ ] После завершения смены → событие autosave_requested.
-- [ ] ApplyResult содержит events.
-- [ ] Тест: событие после смены.
+- [x] После завершения смены → событие autosave_requested.
+- [x] ApplyResult содержит events.
+- [x] Тест: событие после смены.
 
 **Файлы:** `crates/mining_engine/src/time/events.rs`
 
@@ -378,33 +378,33 @@
 
 ### T8.1 — SQLite migrations
 
-- [ ] Таблицы: saves, levels, chunks, cells, cell_components, workers,
+- [x] Таблицы: saves, levels, chunks, cells, cell_components, workers,
   storages, orders, order_requirements.
-- [ ] Схема без JSON blob (только метаданные в JSON).
-- [ ] Тест: миграции применяются.
+- [x] Схема без JSON blob (только метаданные в JSON).
+- [x] Тест: миграции применяются.
 
 **Файлы:** `crates/mining_persistence_sqlite/src/migrations/`
 
 ### T8.2 — Repositories (read)
 
-- [ ] Чтение таблиц → восстановление EngineState.
-- [ ] Тест: save → load → state совпадает.
+- [x] Чтение таблиц → восстановление EngineState.
+- [x] Тест: save → load → state совпадает.
 
 **Файлы:** `crates/mining_persistence_sqlite/src/repositories/`
 
 ### T8.3 — Repositories (write)
 
-- [ ] Сохранение EngineState → SQLite.
-- [ ] Тест: round-trip save/load.
+- [x] Сохранение EngineState → SQLite.
+- [x] Тест: round-trip save/load.
 
 **Файлы:** `crates/mining_persistence_sqlite/src/repositories/`
 
 ### T8.4 — Adapter API
 
-- [ ] `PersistenceAdapter::save(state, db_path)`.
-- [ ] `PersistenceAdapter::load(db_path) -> EngineState`.
-- [ ] Engine не зависит от SQLite.
-- [ ] Тест: полный round-trip.
+- [x] `PersistenceAdapter::save(state, db_path)`.
+- [x] `PersistenceAdapter::load(db_path) -> EngineState`.
+- [x] Engine не зависит от SQLite.
+- [x] Тест: полный round-trip.
 
 **Файлы:** `crates/mining_persistence_sqlite/src/lib.rs`
 
@@ -414,41 +414,41 @@
 
 ### T9.1 — Bevy skeleton + engine resource
 
-- [ ] Bevy App, окно, Camera2D.
-- [ ] EngineState в Resource, Deref to GameEngine.
-- [ ] Тест: запускается без паники (headless smoke test).
+- [x] Bevy App, окно, Camera2D.
+- [x] EngineState в Resource, Deref to GameEngine.
+- [x] Тест: запускается без паники (headless smoke test).
 
 **Файлы:** `crates/mining_bevy_app/src/main.rs`, `plugins/`
 
 ### T9.2 — Grid rendering
 
-- [ ] Отрисовка чанков/клеток через sprites или Shape.
-- [ ] Цвета по CellKind, иконки ресурсов.
-- [ ] Тест: визуальный smoke (screenshots optional).
+- [x] Отрисовка чанков/клеток через sprites или Shape.
+- [x] Цвета по CellKind, иконки ресурсов.
+- [x] Тест: визуальный smoke (screenshots optional).
 
 **Файлы:** `crates/mining_bevy_app/src/rendering/`
 
 ### T9.3 — Input → apply
 
-- [ ] Клик по клетке → DevelopCell / AssignWorker.
-- [ ] UI кнопки → BuyWorker, MergeWorkers, BuyStorage, etc.
-- [ ] Тест: input → command dispatched.
+- [x] Клик по клетке → DevelopCell / AssignWorker.
+- [x] UI кнопки → BuyWorker, MergeWorkers, BuyStorage, etc.
+- [x] Тест: input → command dispatched.
 
 **Файлы:** `crates/mining_bevy_app/src/input/`
 
 ### T9.4 — UI panels
 
-- [ ] Панель ресурсов, работников, складов, заказов.
-- [ ] Фазозависимые кнопки (gating в ShiftRunning).
-- [ ] Тест: UI рендерится.
+- [x] Панель ресурсов, работников, складов, заказов.
+- [x] Фазозависимые кнопки (gating в ShiftRunning).
+- [x] Тест: UI рендерится.
 
 **Файлы:** `crates/mining_bevy_app/src/ui/`
 
 ### T9.5 — Tick loop + autosave
 
-- [ ] Системный таймер → apply(Tick).
-- [ ] Обработка autosave_requested → вызов persistence adapter.
-- [ ] Тест: tick loop, autosave triggers.
+- [x] Системный таймер → apply(Tick).
+- [x] Обработка autosave_requested → вызов persistence adapter.
+- [x] Тест: tick loop, autosave triggers.
 
 **Файлы:** `crates/mining_bevy_app/src/application/`
 
@@ -458,23 +458,23 @@
 
 ### T10.1 — End-to-end gameplay test
 
-- [ ] Тест: новый game → tick до конца смены → планирование →
+- [x] Тест: новый game → tick до конца смены → планирование →
   покупка → следующая смена → descend.
-- [ ] Тест: full save/load в середине.
+- [x] Тест: full save/load в середине.
 
 **Файлы:** `crates/mining_engine/tests/e2e.rs`
 
 ### T10.2 — Balance config externalization
 
-- [ ] Все числовые коэффициенты в NewGameConfig / BalanceConfig.
-- [ ] Файл конфига (TOML или код).
+- [x] Все числовые коэффициенты в NewGameConfig / BalanceConfig.
+- [x] Файл конфига (TOML или код).
 
 **Файлы:** `crates/mining_engine/src/state/balance.rs`
 
 ### T10.3 — Documentation final pass
 
-- [ ] Проверить AGENTS.md, docs/* на актуальность.
-- [ ] README.md с инструкцией запуска.
+- [x] Проверить AGENTS.md, docs/* на актуальность.
+- [x] README.md с инструкцией запуска.
 
 **Файлы:** `README.md`
 

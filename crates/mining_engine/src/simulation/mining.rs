@@ -32,11 +32,12 @@ use std::collections::HashMap;
 
 use mining_shared::{
     cell::{CellKind, ComponentKind},
-    ids::{CellId, ResourceId, WorkerId},
+    ids::{CellId, WorkerId},
 };
 
 use crate::generation::lazy::ensure_coverage;
 use crate::simulation::reachability::refresh_reachable;
+use crate::simulation::storage;
 use crate::state::EngineState;
 use crate::state::cell_access::{cell_by_coord, cell_by_coord_mut};
 use crate::workers::model::{WorkerStatus, worker_speed};
@@ -103,7 +104,7 @@ fn mine_cell_tick(
             ComponentKind::Rock => available.push(i),
             ComponentKind::Resource => {
                 if let Some(rid) = comp.resource_id
-                    && free_capacity(state, rid) > 0
+                    && storage::free_capacity(state, rid) > 0
                 {
                     available.push(i);
                 }
@@ -144,7 +145,7 @@ fn mine_cell_tick(
         let cap = match comps[i].kind {
             ComponentKind::Resource => comps[i]
                 .resource_id
-                .map_or(0, |rid| free_capacity(state, rid)),
+                .map_or(0, |rid| storage::free_capacity(state, rid)),
             ComponentKind::Rock => u64::MAX,
         };
         mined[i] = share.min(comps[i].remaining_amount).min(cap);
@@ -168,7 +169,7 @@ fn mine_cell_tick(
         if comps[i].kind == ComponentKind::Resource
             && let Some(rid) = comps[i].resource_id
         {
-            add_to_storage(state, rid, mined[i]);
+            storage::add_to_storage(state, rid, mined[i]);
         }
     }
 
@@ -190,33 +191,6 @@ fn mine_cell_tick(
         }
         refresh_reachable(state, level);
         ensure_coverage(state, level);
-    }
-}
-
-/// Свободная вместимость складов ресурса `rid` (сумма по всем складам ресурса).
-/// ponytail: O(storages) линейный обход; T5.3 вынесет в `storage/availability`.
-fn free_capacity(state: &EngineState, rid: ResourceId) -> u64 {
-    state
-        .storages
-        .values()
-        .filter(|s| s.resource_id == rid)
-        .map(|s| s.capacity.saturating_sub(s.stored_amount))
-        .sum()
-}
-
-/// Разместить `amount` ресурса `rid` по складам (заполнением по порядку).
-fn add_to_storage(state: &mut EngineState, rid: ResourceId, mut amount: u64) {
-    for s in state.storages.values_mut() {
-        if amount == 0 {
-            break;
-        }
-        if s.resource_id != rid {
-            continue;
-        }
-        let space = s.capacity.saturating_sub(s.stored_amount);
-        let put = amount.min(space);
-        s.stored_amount = s.stored_amount.saturating_add(put);
-        amount -= put;
     }
 }
 
@@ -265,6 +239,7 @@ mod tests {
             level_size_multiplier: 1.10,
             max_level_size: 10,
             allow_worker_reassignment_during_shift: true,
+            balance: crate::state::BalanceConfig::default(),
         }
     }
 

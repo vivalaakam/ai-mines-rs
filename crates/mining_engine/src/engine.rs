@@ -18,7 +18,9 @@ use mining_shared::{
 use crate::GameEngine;
 use crate::commands::{ApplyResult, EngineCommand};
 use crate::generation::level::{create_level, level_size};
-use crate::queries::{CellInfo, EngineQuery, LevelOverview, ReadResult};
+use crate::queries::{
+    CellInfo, EngineQuery, LevelOverview, OrderView, ReadResult, StorageView, WorkerView,
+};
 use crate::state::{EngineState, GamePhase, LevelState, NewGameConfig};
 
 /// Реализация `GameEngine` (docs/engine-api.md:20-23).
@@ -175,24 +177,7 @@ impl GameEngine for GameEngineImpl {
                 )
             }
             EngineCommand::Tick { ticks_passed } => {
-                // Tick разрешён только в ShiftRunning.
-                if self.state.phase != GamePhase::ShiftRunning {
-                    return ApplyResult {
-                        ok: false,
-                        error: Some(EngineError::InvalidPhase),
-                        remaining_ticks: 0,
-                        events: Vec::new(),
-                    };
-                }
-                // T4.4: добыча за тики. Граница смены (300 ticks),
-                // remaining_ticks, AutosaveRequested — T7.1/T7.3.
-                crate::simulation::mining::run_mining_ticks(&mut self.state, ticks_passed);
-                ApplyResult {
-                    ok: true,
-                    error: None,
-                    remaining_ticks: 0,
-                    events: Vec::new(),
-                }
+                crate::simulation::shift::tick(&mut self.state, ticks_passed)
             }
             EngineCommand::DevelopCell { cell_id: _ } => {
                 // Добыча идёт по Working-работникам с target_cell (T4.3 assign уже
@@ -209,12 +194,34 @@ impl GameEngine for GameEngineImpl {
             EngineCommand::MergeWorkers { a, b } => {
                 crate::workers::management::merge_workers(&mut self.state, a, b)
             }
-            // Ponytail: прочие команды — Phase 4+ (T4.x/T5.x/T6.x/T7.x).
-            _ => ApplyResult {
-                ok: false,
-                error: Some(EngineError::InvalidCommand),
+            EngineCommand::BuyStorage { resource_id } => {
+                crate::simulation::storage::buy_storage(&mut self.state, resource_id)
+            }
+            EngineCommand::UpgradeStorage { storage_id } => {
+                crate::simulation::storage::upgrade_storage(&mut self.state, storage_id)
+            }
+            EngineCommand::AcceptOrder { order_id } => {
+                crate::simulation::orders::accept_order(&mut self.state, order_id)
+            }
+            EngineCommand::DeclineOrder { order_id } => {
+                crate::simulation::orders::decline_order(&mut self.state, order_id)
+            }
+            EngineCommand::SetOrderPriority { order_id, priority } => {
+                crate::simulation::orders::set_order_priority(&mut self.state, order_id, priority)
+            }
+            EngineCommand::FastForwardToShiftEnd => {
+                crate::simulation::shift::fast_forward_to_shift_end(&mut self.state)
+            }
+            EngineCommand::StartNextShift => {
+                crate::simulation::shift::start_next_shift(&mut self.state)
+            }
+            EngineCommand::Save => ApplyResult {
+                ok: true,
+                error: None,
                 remaining_ticks: 0,
-                events: Vec::new(),
+                events: vec![crate::commands::EngineEvent::AutosaveRequested {
+                    reason: crate::commands::ShiftCompletedReason::ShiftCompleted,
+                }],
             },
         }
     }
@@ -223,13 +230,27 @@ impl GameEngine for GameEngineImpl {
         match query {
             EngineQuery::GetMoney => ReadResult::Money(self.state.money),
             EngineQuery::GetPhase => ReadResult::Phase(self.state.phase),
-            EngineQuery::GetWorkers => ReadResult::Workers(Vec::new()),
-            EngineQuery::GetStorages => ReadResult::Storages(Vec::new()),
-            EngineQuery::GetOrders => ReadResult::Orders(Vec::new()),
-            EngineQuery::GetCellInfo { .. } => {
-                // Ponytail: реальный CellInfo — T4.4. Пока дефолт.
-                ReadResult::CellInfo(default_cell_info())
-            }
+            EngineQuery::GetWorkers => ReadResult::Workers(worker_views(&self.state)),
+            EngineQuery::GetStorages => ReadResult::Storages(storage_views(&self.state)),
+            EngineQuery::GetOrders => ReadResult::Orders(order_views(&self.state)),
+            EngineQuery::GetCellInfo { cell_id } => ReadResult::CellInfo(
+                self.state
+                    .cell_index
+                    .get(&cell_id)
+                    .and_then(|(level, coord)| {
+                        crate::state::cell_access::cell_by_coord(&self.state, *level, *coord)
+                    })
+                    .map(|cell| CellInfo {
+                        kind: cell.kind,
+                        components: cell.components.clone(),
+                        visibility: cell.visibility,
+                        accessibility: cell.accessibility,
+                        occupied_by_worker: cell.occupied_by_worker,
+                        progress: cell.progress,
+                        work_target: cell.work_target,
+                    })
+                    .unwrap_or_else(default_cell_info),
+            ),
             EngineQuery::GetLevelOverview { level_id } => {
                 ReadResult::LevelOverview(match self.state.levels.get(&level_id) {
                     Some(l) => LevelOverview {
@@ -285,6 +306,54 @@ fn default_cell_info() -> CellInfo {
     }
 }
 
+fn worker_views(state: &EngineState) -> Vec<WorkerView> {
+    let mut views: Vec<_> = state
+        .workers
+        .values()
+        .map(|w| WorkerView {
+            id: w.id,
+            level: w.level,
+            status: w.state,
+            assigned_cell: w.assigned_cell,
+        })
+        .collect();
+    views.sort_by_key(|w| w.id);
+    views
+}
+
+fn storage_views(state: &EngineState) -> Vec<StorageView> {
+    let mut views: Vec<_> = state
+        .storages
+        .values()
+        .map(|s| StorageView {
+            id: s.id,
+            resource_id: s.resource_id,
+            upgrade_level: s.upgrade_level,
+            capacity: s.capacity,
+            stored_amount: s.stored_amount,
+        })
+        .collect();
+    views.sort_by_key(|s| s.id);
+    views
+}
+
+fn order_views(state: &EngineState) -> Vec<OrderView> {
+    let mut views: Vec<_> = state
+        .orders
+        .values()
+        .map(|o| OrderView {
+            id: o.id,
+            requirements: o.requirements.clone(),
+            reward_money: o.reward_money,
+            status: o.status,
+            expires_at_tick: o.expires_at_tick,
+            priority: o.priority,
+        })
+        .collect();
+    views.sort_by_key(|o| o.id);
+    views
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,7 +361,7 @@ mod tests {
 
     use mining_shared::{errors::EngineError, ids::ResourceId, types::Tick};
 
-    use crate::state::{EngineState, GamePhase, NewGameConfig};
+    use crate::state::{BalanceConfig, EngineState, GamePhase, NewGameConfig};
 
     fn cfg() -> NewGameConfig {
         NewGameConfig {
@@ -301,6 +370,7 @@ mod tests {
             level_size_multiplier: 1.10,
             max_level_size: 10,
             allow_worker_reassignment_during_shift: true,
+            balance: BalanceConfig::default(),
         }
     }
 

@@ -6,18 +6,14 @@
 use mining_shared::{errors::EngineError, ids::WorkerId, types::Money};
 
 use crate::commands::ApplyResult;
-use crate::state::{EngineState, GamePhase};
+use crate::state::{BalanceConfig, EngineState, GamePhase};
 use crate::workers::model::{Worker, WorkerStatus};
 
-/// Ponytail: цена работника. Вынести в BalanceConfig (T10.2).
-const BASE_WORKER_PRICE_CENTS: i64 = 1000; // $10
-
 /// Стоимость покупки работника уровня `buy_level`.
-/// Ponytail: монотонно растёт, 2^(level-1) * base (согласовано со speed).
 fn worker_price(buy_level: u32) -> i64 {
     let shift = buy_level.saturating_sub(1).min(63);
-    // ponytail: saturating против overflow при аномальном buy_level; формула — BalanceConfig T10.2
-    BASE_WORKER_PRICE_CENTS
+    BalanceConfig::default()
+        .base_worker_price_cents
         .checked_shl(shift)
         .unwrap_or(i64::MAX)
 }

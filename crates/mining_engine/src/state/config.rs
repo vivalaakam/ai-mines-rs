@@ -17,9 +17,33 @@ pub struct NewGameConfig {
     pub max_level_size: u32,
     /// Разрешено ли переназначать работников во время смены (T4.3).
     pub allow_worker_reassignment_during_shift: bool,
+    /// Числовые коэффициенты баланса.
+    pub balance: BalanceConfig,
 }
 
 impl NewGameConfig {
     /// MVP-значение `level_size_multiplier` (REQUIREMENTS.md:63).
     pub const MVP_LEVEL_SIZE_MULTIPLIER: f32 = 1.10;
+}
+
+/// Кодовый balance config для MVP.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BalanceConfig {
+    pub shift_ticks: u64,
+    pub base_worker_price_cents: i64,
+    pub base_storage_capacity: u64,
+    pub storage_capacity_step: u64,
+    pub order_lifetime_ticks: u64,
+}
+
+impl Default for BalanceConfig {
+    fn default() -> Self {
+        Self {
+            shift_ticks: 300,
+            base_worker_price_cents: 1000,
+            base_storage_capacity: 100,
+            storage_capacity_step: 100,
+            order_lifetime_ticks: 300,
+        }
+    }
 }

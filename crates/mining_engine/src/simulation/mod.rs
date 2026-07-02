@@ -3,5 +3,8 @@
 
 pub mod cost;
 pub mod mining;
+pub mod orders;
 pub mod reachability;
+pub mod shift;
+pub mod storage;
 pub mod visibility;
