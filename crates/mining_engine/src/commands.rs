@@ -59,6 +59,12 @@ pub enum EngineCommand {
         level_id: LevelId,
         target_cell_id: CellId,
     },
+    /// Переместить idle-работника на проходимую клетку (Go `place_idle_worker`).
+    PlaceWorker {
+        worker_id: WorkerId,
+        level_id: LevelId,
+        cell_id: CellId,
+    },
 }
 
 /// Результат `GameEngine::apply`.

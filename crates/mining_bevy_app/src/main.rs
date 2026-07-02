@@ -101,24 +101,30 @@ impl Default for SavePath {
 struct MapCamera {
     x: f32,
     y: f32,
-    drag_origin: Option<Vec2>,
-    drag_camera: Option<Vec2>,
 }
 
 impl Default for MapCamera {
     fn default() -> Self {
-        Self {
-            x: 0.0,
-            y: 0.0,
-            drag_origin: None,
-            drag_camera: None,
-        }
+        Self { x: 0.0, y: 0.0 }
     }
 }
 
+const CLICK_MOVE_THRESHOLD_SQ: f32 = 36.0;
+
+#[derive(Clone, Copy)]
+struct PendingMerge {
+    worker_a: WorkerId,
+    worker_b: WorkerId,
+    level: u32,
+}
+
 #[derive(Resource, Default)]
-struct WorkerDrag {
-    worker_id: Option<WorkerId>,
+struct MapInputState {
+    selected_worker: Option<WorkerId>,
+    pending_merge: Option<PendingMerge>,
+    press_screen: Option<Vec2>,
+    press_worker: Option<WorkerId>,
+    press_camera: Option<Vec2>,
 }
 
 #[derive(Resource, Default)]
@@ -143,6 +149,18 @@ struct MapWorker {
 #[derive(Component)]
 struct HudText;
 
+#[derive(Component)]
+struct MergeModalRoot;
+
+#[derive(Component)]
+struct MergeModalLabel;
+
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum MergeModalAction {
+    Yes,
+    No,
+}
+
 #[derive(Component, Clone, Copy)]
 enum UiAction {
     BuyWorker,
@@ -160,16 +178,27 @@ impl Plugin for MiningAppPlugin {
         app.insert_resource(EngineResource::new())
             .insert_resource(SavePath::default())
             .init_resource::<MapCamera>()
-            .init_resource::<WorkerDrag>()
+            .init_resource::<MapInputState>()
             .init_resource::<MapEntities>()
             .add_message::<EngineCommandEvent>()
-            .add_systems(Startup, (setup_camera, spawn_hud, spawn_ui_actions, center_camera_on_start))
+            .add_systems(
+                Startup,
+                (
+                    setup_camera,
+                    spawn_hud,
+                    spawn_merge_modal,
+                    spawn_ui_actions,
+                    center_camera_on_start,
+                ),
+            )
             .add_systems(
                 Update,
                 (
                     camera_controls,
+                    map_interaction,
+                    merge_modal_clicks,
+                    sync_merge_modal,
                     keyboard_input_to_commands,
-                    map_pointer_input,
                     ui_action_to_commands,
                     dispatch_engine_commands,
                     tick_loop,
@@ -249,6 +278,89 @@ fn center_camera_on_start(
     camera.y = camera.y.max(0.0);
 }
 
+fn cursor_to_cell(cursor: Vec2, camera: &MapCamera, tile: f32) -> CellCoord {
+    let world_x = camera.x + cursor.x;
+    let world_y = camera.y + cursor.y;
+    CellCoord::new(
+        (world_x / tile).floor() as i32,
+        (world_y / tile).floor() as i32,
+    )
+}
+
+fn spawn_merge_modal(mut commands: Commands) {
+    commands
+        .spawn((
+            MergeModalRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            Visibility::Hidden,
+            GlobalZIndex(100),
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    padding: UiRect::all(Val::Px(16.0)),
+                    row_gap: Val::Px(12.0),
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.12, 0.12, 0.14)),
+                BorderColor::all(Color::srgb(0.45, 0.45, 0.5)),
+            ))
+            .with_children(|panel| {
+                panel.spawn((
+                    Text::new("Merge workers?"),
+                    TextFont {
+                        font_size: FontSize::Px(16.0),
+                        ..default()
+                    },
+                    TextColor(Color::WHITE),
+                    MergeModalLabel,
+                ));
+                panel
+                    .spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        column_gap: Val::Px(12.0),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        for (label, action, color) in [
+                            ("Yes", MergeModalAction::Yes, Color::srgb(0.24, 0.55, 0.28)),
+                            ("No", MergeModalAction::No, Color::srgb(0.55, 0.24, 0.24)),
+                        ] {
+                            row.spawn((
+                                Button,
+                                action,
+                                Node {
+                                    padding: UiRect::axes(Val::Px(20.0), Val::Px(8.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(color),
+                            ))
+                            .with_children(|btn| {
+                                btn.spawn((
+                                    Text::new(label),
+                                    TextFont {
+                                        font_size: FontSize::Px(14.0),
+                                        ..default()
+                                    },
+                                    TextColor(Color::WHITE),
+                                ));
+                            });
+                        }
+                    });
+            });
+        });
+}
+
 fn spawn_ui_actions(mut commands: Commands) {
     commands.spawn((Name::new("buy-worker"), UiAction::BuyWorker));
     commands.spawn((Name::new("accept-order"), UiAction::AcceptFirstOrder));
@@ -306,7 +418,7 @@ fn sync_level_view(
     camera: Res<MapCamera>,
     window: Query<&Window, With<PrimaryWindow>>,
     mut map: ResMut<MapEntities>,
-    drag: Res<WorkerDrag>,
+    input: Res<MapInputState>,
 ) {
     let Ok(window) = window.single() else {
         return;
@@ -358,8 +470,10 @@ fn sync_level_view(
                     .and_then(|id| view.cells.iter().find(|c| c.id == id).map(|c| c.coord))
             })
             .unwrap_or(CellCoord::new(0, 0));
-        let color = if drag.worker_id == Some(worker.id) {
+        let color = if input.selected_worker == Some(worker.id) {
             Color::srgb(1.0, 0.85, 0.2)
+        } else if input.press_worker == Some(worker.id) {
+            Color::srgb(0.95, 0.65, 0.25)
         } else {
             Color::srgb(0.2, 0.55, 0.95)
         };
@@ -382,8 +496,6 @@ fn sync_level_view(
 
 fn camera_controls(
     keyboard: Option<Res<ButtonInput<KeyCode>>>,
-    mouse: Option<Res<ButtonInput<MouseButton>>>,
-    mut motion: Option<MessageReader<bevy::input::mouse::MouseMotion>>,
     mut camera: ResMut<MapCamera>,
     window: Query<&Window, With<PrimaryWindow>>,
     mut cam: Query<&mut Transform, With<Camera2d>>,
@@ -398,7 +510,7 @@ fn camera_controls(
         if keyboard.pressed(KeyCode::ArrowLeft) || keyboard.pressed(KeyCode::KeyA) {
             camera.x -= speed * dt;
         }
-        if keyboard.pressed(KeyCode::ArrowRight) || keyboard.pressed(KeyCode::KeyD) {
+        if keyboard.pressed(KeyCode::ArrowRight) || keyboard.pressed(KeyCode::KeyE) {
             camera.x += speed * dt;
         }
         if keyboard.pressed(KeyCode::ArrowUp) || keyboard.pressed(KeyCode::KeyW) {
@@ -407,36 +519,6 @@ fn camera_controls(
         if keyboard.pressed(KeyCode::ArrowDown) || keyboard.pressed(KeyCode::KeyS) {
             camera.y += speed * dt;
         }
-    }
-
-    if let Some(ref mouse) = mouse {
-        if mouse.just_pressed(MouseButton::Right) {
-            camera.drag_origin = window.cursor_position();
-            camera.drag_camera = Some(Vec2::new(camera.x, camera.y));
-        }
-        if mouse.just_released(MouseButton::Right) {
-            camera.drag_origin = None;
-            camera.drag_camera = None;
-        }
-    }
-    if let (Some(mouse), Some(motion)) = (mouse.as_ref(), motion.as_mut()) {
-        for ev in motion.read() {
-            if mouse.pressed(MouseButton::Middle) {
-                camera.x -= ev.delta.x;
-                camera.y += ev.delta.y;
-            }
-        }
-    }
-
-    if let (true, Some(origin), Some(cam_start), Some(cursor)) = (
-        camera.drag_origin.is_some(),
-        camera.drag_origin,
-        camera.drag_camera,
-        window.cursor_position(),
-    ) {
-        let delta = origin - cursor;
-        camera.x = cam_start.x + delta.x;
-        camera.y = cam_start.y - delta.y;
     }
 
     clamp_camera(&mut camera, window);
@@ -463,13 +545,14 @@ fn clamp_camera(camera: &mut MapCamera, window: &Window) {
     }
 }
 
-fn map_pointer_input(
+fn map_interaction(
     mouse: Option<Res<ButtonInput<MouseButton>>>,
     window: Query<&Window, With<PrimaryWindow>>,
-    camera: Res<MapCamera>,
+    mut camera: ResMut<MapCamera>,
+    mut input: ResMut<MapInputState>,
     engine: Res<EngineResource>,
-    mut drag: ResMut<WorkerDrag>,
     mut events: MessageWriter<EngineCommandEvent>,
+    modal: Query<&Visibility, With<MergeModalRoot>>,
 ) {
     let Some(mouse) = mouse else {
         return;
@@ -477,18 +560,17 @@ fn map_pointer_input(
     let Ok(window) = window.single() else {
         return;
     };
+    if modal.single().is_ok_and(|v| *v == Visibility::Visible) {
+        return;
+    }
     let Some(cursor) = window.cursor_position() else {
         return;
     };
     if cursor.x >= window.width() - SIDEBAR_WIDTH {
         return;
     }
+
     let tile = effective_tile_size(window);
-    let world = Vec2::new(camera.x + cursor.x, camera.y + cursor.y);
-    let cell = CellCoord::new(
-        (world.x / tile).floor() as i32,
-        (world.y / tile).floor() as i32,
-    );
     let level_id = engine.current_level();
     let viewport = viewport_for_window(&camera, window);
     let ReadResult::LevelView(view) = engine
@@ -499,20 +581,189 @@ fn map_pointer_input(
     };
 
     if mouse.just_pressed(MouseButton::Left) {
-        if let Some(worker) = worker_at_cell(&view, cell) {
-            drag.worker_id = Some(worker.id);
-            return;
-        }
-        if let Some(deposit) = deposit_at_cell(&view, cell)
-            && let Some(worker_id) = drag.worker_id.take()
-        {
-            events.write(EngineCommandEvent(EngineCommand::AssignWorkerToDeposit {
-                worker_id,
-                level_id,
-                target_cell_id: deposit.id,
-            }));
+        input.press_screen = Some(cursor);
+        input.press_camera = Some(Vec2::new(camera.x, camera.y));
+        let cell = cursor_to_cell(cursor, &camera, tile);
+        input.press_worker = worker_at_cell(&view, cell).map(|w| w.id);
+    }
+
+    if mouse.pressed(MouseButton::Left)
+        && let (Some(press), Some(cam_start)) = (input.press_screen, input.press_camera)
+    {
+        let delta = cursor - press;
+        if input.press_worker.is_none() && delta.length_squared() > CLICK_MOVE_THRESHOLD_SQ {
+            camera.x = cam_start.x + delta.x;
+            camera.y = cam_start.y - delta.y;
+            clamp_camera(&mut camera, window);
         }
     }
+
+    if mouse.just_released(MouseButton::Left) {
+        let release_cell = cursor_to_cell(cursor, &camera, tile);
+        let press_worker = input.press_worker.take();
+        let press_screen = input.press_screen.take();
+        input.press_camera = None;
+
+        let Some(press) = press_screen else {
+            return;
+        };
+        let delta = cursor - press;
+        if delta.length_squared() <= CLICK_MOVE_THRESHOLD_SQ {
+            handle_map_click(
+                &mut input,
+                &view,
+                press_worker,
+                release_cell,
+                level_id,
+                &mut events,
+            );
+        } else if let Some(worker_id) = press_worker {
+            handle_worker_drag_drop(
+                &mut input,
+                &view,
+                worker_id,
+                release_cell,
+                level_id,
+                &mut events,
+            );
+        }
+    }
+}
+
+fn handle_map_click(
+    input: &mut MapInputState,
+    view: &LevelView,
+    press_worker: Option<WorkerId>,
+    release_cell: CellCoord,
+    level_id: LevelId,
+    events: &mut MessageWriter<EngineCommandEvent>,
+) {
+    if let Some(pressed) = press_worker {
+        match input.selected_worker {
+            None => input.selected_worker = Some(pressed),
+            Some(sel) if sel == pressed => input.selected_worker = None,
+            Some(sel) => {
+                if worker_level(view, pressed) == worker_level(view, sel) {
+                    input.pending_merge = Some(PendingMerge {
+                        worker_a: sel,
+                        worker_b: pressed,
+                        level: worker_level(view, sel),
+                    });
+                }
+                input.selected_worker = None;
+            }
+        }
+        return;
+    }
+
+    let Some(selected) = input.selected_worker.take() else {
+        return;
+    };
+
+    if let Some(deposit) = deposit_at_cell(view, release_cell) {
+        events.write(EngineCommandEvent(EngineCommand::AssignWorkerToDeposit {
+            worker_id: selected,
+            level_id,
+            target_cell_id: deposit.id,
+        }));
+    } else if let Some(cell) = placement_cell_at(view, release_cell) {
+        events.write(EngineCommandEvent(EngineCommand::PlaceWorker {
+            worker_id: selected,
+            level_id,
+            cell_id: cell.id,
+        }));
+    } else {
+        input.selected_worker = Some(selected);
+    }
+}
+
+fn handle_worker_drag_drop(
+    input: &mut MapInputState,
+    view: &LevelView,
+    worker_id: WorkerId,
+    release_cell: CellCoord,
+    level_id: LevelId,
+    events: &mut MessageWriter<EngineCommandEvent>,
+) {
+    if let Some(target) = worker_at_cell(view, release_cell)
+        && target.id != worker_id
+    {
+        events.write(EngineCommandEvent(EngineCommand::MergeWorkers {
+            a: worker_id,
+            b: target.id,
+        }));
+        input.selected_worker = None;
+        return;
+    }
+    if let Some(deposit) = deposit_at_cell(view, release_cell) {
+        events.write(EngineCommandEvent(EngineCommand::AssignWorkerToDeposit {
+            worker_id,
+            level_id,
+            target_cell_id: deposit.id,
+        }));
+        input.selected_worker = None;
+    }
+}
+
+fn merge_modal_clicks(
+    mut input: ResMut<MapInputState>,
+    mut events: MessageWriter<EngineCommandEvent>,
+    interaction: Query<(&Interaction, &MergeModalAction), Changed<Interaction>>,
+) {
+    for (state, action) in &interaction {
+        if *state != Interaction::Pressed {
+            continue;
+        }
+        let Some(merge) = input.pending_merge.take() else {
+            continue;
+        };
+        if *action == MergeModalAction::Yes {
+            events.write(EngineCommandEvent(EngineCommand::MergeWorkers {
+                a: merge.worker_a,
+                b: merge.worker_b,
+            }));
+            input.selected_worker = None;
+        }
+    }
+}
+
+fn sync_merge_modal(
+    input: Res<MapInputState>,
+    mut modal: Query<&mut Visibility, With<MergeModalRoot>>,
+    mut label: Query<&mut Text, With<MergeModalLabel>>,
+) {
+    let visible = input.pending_merge.is_some();
+    for mut vis in &mut modal {
+        *vis = if visible {
+            Visibility::Visible
+        } else {
+            Visibility::Hidden
+        };
+    }
+    if let Some(merge) = input.pending_merge {
+        for mut text in &mut label {
+            **text = format!("Merge two Lv{} workers?", merge.level);
+        }
+    }
+}
+
+fn worker_level(view: &LevelView, worker_id: WorkerId) -> u32 {
+    view.workers
+        .iter()
+        .find(|w| w.id == worker_id)
+        .map(|w| w.worker_level)
+        .unwrap_or(0)
+}
+
+fn placement_cell_at(
+    view: &LevelView,
+    coord: CellCoord,
+) -> Option<&mining_engine::read::LevelViewCell> {
+    view.cells.iter().find(|c| {
+        c.coord == coord
+            && c.visibility == CellVisibility::Scouted
+            && matches!(c.kind, CellKind::Empty | CellKind::StairsArea)
+    })
 }
 
 fn worker_at_cell(
@@ -625,11 +876,7 @@ fn refresh_hud(engine: Res<EngineResource>, mut hud: Query<&mut Text, With<HudTe
     };
 
     let mut lines = vec![
-        format!(
-            "tick {}  money {}",
-            summary.tick.get(),
-            summary.money.get()
-        ),
+        format!("tick {}  money {}", summary.tick.get(), summary.money.get()),
         format!(
             "level {} depth {}  workers {}",
             level_id.get(),
@@ -643,7 +890,11 @@ fn refresh_hud(engine: Res<EngineResource>, mut hud: Query<&mut Text, With<HudTe
         ),
         format!(
             "stairs {}",
-            if level.stairs_reachable { "reachable" } else { "blocked" }
+            if level.stairs_reachable {
+                "reachable"
+            } else {
+                "blocked"
+            }
         ),
         String::new(),
         "Resources:".to_string(),
@@ -661,7 +912,8 @@ fn refresh_hud(engine: Res<EngineResource>, mut hud: Query<&mut Text, With<HudTe
     }
     lines.push(String::new());
     lines.push("[B] buy worker  [P] save".to_string());
-    lines.push("R-drag pan  LMB worker→deposit".to_string());
+    lines.push("LMB: select / drag map / assign".to_string());
+    lines.push("merge: click same-level worker".to_string());
 
     for mut text in &mut hud {
         **text = lines.join("\n");

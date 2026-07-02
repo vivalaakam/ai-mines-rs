@@ -157,6 +157,16 @@ impl GameEngine for GameEngineImpl {
                 level_id,
                 target_cell_id,
             ),
+            EngineCommand::PlaceWorker {
+                worker_id,
+                level_id,
+                cell_id,
+            } => crate::workers::management::move_worker_to_cell(
+                &mut self.state,
+                worker_id,
+                level_id,
+                cell_id,
+            ),
             EngineCommand::AssignWorker { worker_id, cell_id } => {
                 crate::workers::assignment::assign_worker(&mut self.state, worker_id, cell_id)
             }

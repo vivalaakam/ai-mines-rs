@@ -5,14 +5,14 @@ use std::collections::{HashSet, VecDeque};
 use mining_shared::{
     cell::CellKind,
     errors::EngineError,
-    ids::{LevelId, WorkerId},
+    ids::{CellId, LevelId, WorkerId},
     types::{CellCoord, Money},
 };
 
 use crate::commands::ApplyResult;
 use crate::state::cell_access::{cell_by_coord, cell_by_coord_mut};
 use crate::state::{BalanceConfig, EngineState};
-use crate::workers::assignment::{assign_worker_to_target_cell, detach_worker};
+use crate::workers::assignment::{assign_worker_to_target_cell, detach_worker, stop_worker};
 use crate::workers::model::{Worker, WorkerStatus};
 
 const NEIGHBOR_OFFSETS: [(i32, i32); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)];
@@ -115,6 +115,45 @@ pub fn deploy_worker(state: &mut EngineState, worker_id: WorkerId, level_id: Lev
     }
 
     place_idle_worker(state, worker_id, level_id, start);
+}
+
+/// Переместить работника на проходимую клетку без назначения на добычу.
+pub fn move_worker_to_cell(
+    state: &mut EngineState,
+    worker_id: WorkerId,
+    level_id: LevelId,
+    cell_id: CellId,
+) -> ApplyResult {
+    if !state.workers.contains_key(&worker_id) {
+        return err(EngineError::NotFound);
+    }
+    let Some((lvl, coord)) = state.cell_index.get(&cell_id).copied() else {
+        return err(EngineError::NotFound);
+    };
+    if lvl != level_id {
+        return err(EngineError::InvalidCommand);
+    }
+    let Some(cell) = cell_by_coord(state, level_id, coord) else {
+        return err(EngineError::NotFound);
+    };
+    if !is_passable(cell.kind) {
+        return err(EngineError::InvalidCommand);
+    }
+    if cell.occupied_by_worker.is_some_and(|id| id != worker_id) {
+        return err(EngineError::CellOccupied);
+    }
+    if state
+        .workers
+        .get(&worker_id)
+        .is_some_and(|w| w.state != WorkerStatus::Idle)
+    {
+        let stopped = stop_worker(state, worker_id);
+        if !stopped.ok {
+            return stopped;
+        }
+    }
+    place_idle_worker(state, worker_id, level_id, coord);
+    ok()
 }
 
 fn worker_price(buy_level: u32) -> i64 {
