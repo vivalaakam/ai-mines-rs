@@ -7,6 +7,7 @@ use crate::{
     generation::lazy::ensure_coverage,
     simulation::{mining, orders, reachability, visibility},
     state::EngineState,
+    workers::assignment::seek_adjacent_work_all,
 };
 
 /// Продвинуть время на `ticks_passed` тиков без границ смен.
@@ -25,6 +26,7 @@ pub fn advance(state: &mut EngineState, ticks_passed: u64) -> ApplyResult {
                 visibility::refresh_scouted(state, level_id);
                 ensure_coverage(state, level_id);
             }
+            seek_adjacent_work_all(state, level_id);
         }
 
         orders::settle(state);

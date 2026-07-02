@@ -56,6 +56,80 @@ fn side_taken(state: &EngineState, target_id: CellId, side: MiningSide) -> bool 
     })
 }
 
+fn worker_on_level(state: &EngineState, worker_id: WorkerId, level_id: LevelId) -> bool {
+    let Some(worker) = state.workers.get(&worker_id) else {
+        return false;
+    };
+    worker
+        .assigned_cell
+        .or(worker.target_cell)
+        .and_then(|id| state.cell_index.get(&id).map(|(lvl, _)| *lvl))
+        == Some(level_id)
+}
+
+/// Назначить на соседний deposit с текущей placement-клетки (N/S/W/E).
+pub fn seek_adjacent_deposit(
+    state: &mut EngineState,
+    level: LevelId,
+    worker_id: WorkerId,
+    placement_id: CellId,
+    position_coord: CellCoord,
+) -> bool {
+    for &(dx, dy) in &NEIGHBOR_OFFSETS {
+        let neighbor = CellCoord::new(position_coord.0 + dx, position_coord.1 + dy);
+        if !is_workable_deposit(state, level, neighbor) {
+            continue;
+        }
+        let Some(cell) = cell_by_coord(state, level, neighbor) else {
+            continue;
+        };
+        if assign_worker_to_target_cell(state, worker_id, cell.id, placement_id).ok {
+            return true;
+        }
+    }
+    false
+}
+
+/// Работники с placement, но без target, ищут соседний deposit на уровне.
+pub fn seek_adjacent_work_all(state: &mut EngineState, level_id: LevelId) {
+    let worker_ids: Vec<_> = state.workers.keys().copied().collect();
+    for wid in worker_ids {
+        let Some(worker) = state.workers.get(&wid) else {
+            continue;
+        };
+        if worker.target_cell.is_some() || worker.assigned_cell.is_none() {
+            continue;
+        }
+        if !worker_on_level(state, wid, level_id) {
+            continue;
+        }
+        let placement_id = worker.assigned_cell.unwrap();
+        let Some((_, position_coord)) = state.cell_index.get(&placement_id).copied() else {
+            continue;
+        };
+        seek_adjacent_deposit(state, level_id, wid, placement_id, position_coord);
+    }
+}
+
+fn assign_from_current_placement_if_adjacent(
+    state: &mut EngineState,
+    worker_id: WorkerId,
+    target_cell_id: CellId,
+) -> Option<ApplyResult> {
+    let placement_id = state.workers.get(&worker_id)?.assigned_cell?;
+    let (_, target_coord) = state.cell_index.get(&target_cell_id).copied()?;
+    let (level, position_coord) = state.cell_index.get(&placement_id).copied()?;
+    side_of(target_coord, position_coord)?;
+    if !is_workable_deposit(state, level, target_coord) {
+        return None;
+    }
+    Some(assign_worker_to_target_cell(
+        state,
+        worker_id,
+        target_cell_id,
+        placement_id,
+    ))
+}
 /// Снимок назначения для отката merge (Go `apply.lua` `previousAssignments`).
 #[derive(Clone, Copy, Debug)]
 pub struct AssignmentSnapshot {
@@ -291,6 +365,12 @@ pub fn assign_worker_to_deposit(
     if !on_level {
         return err(EngineError::InvalidCommand);
     }
+    if let Some(result) =
+        assign_from_current_placement_if_adjacent(state, worker_id, target_cell_id)
+        && result.ok
+    {
+        return result;
+    }
     if state
         .workers
         .get(&worker_id)
@@ -323,18 +403,7 @@ pub fn try_auto_continue(
     {
         return;
     }
-    for &(dx, dy) in &NEIGHBOR_OFFSETS {
-        let neighbor = CellCoord::new(position_coord.0 + dx, position_coord.1 + dy);
-        let Some(cell) = cell_by_coord(state, level, neighbor) else {
-            continue;
-        };
-        if !is_workable_deposit(state, level, neighbor) {
-            continue;
-        }
-        if assign_worker_to_target_cell(state, worker_id, cell.id, placement_id).ok {
-            return;
-        }
-    }
+    seek_adjacent_deposit(state, level, worker_id, placement_id, position_coord);
 }
 
 /// Снять работника без штрафа (алиас `stop_worker` для working; для idle без placement — ошибка).
@@ -466,6 +535,50 @@ mod tests {
             },
         );
         (state, lvl, CellId::new(1), CellId::new(0))
+    }
+
+    #[test]
+    fn assign_to_deposit_keeps_adjacent_placement() {
+        let (mut state, lvl, target, placement) = build_state(&[CellCoord::new(0, 0)]);
+        let wid = WorkerId::new(1);
+        state.workers.insert(wid, Worker::new(wid, 1));
+        {
+            let ch = state.chunks.get_mut(&(lvl, ChunkCoord::new(0, 0))).unwrap();
+            let (lx, ly) = local_of(CellCoord::new(0, 0));
+            ch.cell_mut(lx, ly).occupied_by_worker = Some(wid);
+        }
+        {
+            let w = state.workers.get_mut(&wid).unwrap();
+            w.assigned_cell = Some(placement);
+            w.target_cell = None;
+        }
+
+        let r = assign_worker_to_deposit(&mut state, wid, lvl, target);
+        assert!(r.ok);
+        let w = state.workers.get(&wid).unwrap();
+        assert_eq!(w.assigned_cell, Some(placement));
+        assert_eq!(w.target_cell, Some(target));
+    }
+
+    #[test]
+    fn seek_adjacent_work_all_assigns_standing_worker() {
+        let (mut state, lvl, target, placement) = build_state(&[CellCoord::new(0, 0)]);
+        let wid = WorkerId::new(1);
+        state.workers.insert(wid, Worker::new(wid, 1));
+        {
+            let ch = state.chunks.get_mut(&(lvl, ChunkCoord::new(0, 0))).unwrap();
+            let (lx, ly) = local_of(CellCoord::new(0, 0));
+            ch.cell_mut(lx, ly).occupied_by_worker = Some(wid);
+        }
+        {
+            let w = state.workers.get_mut(&wid).unwrap();
+            w.assigned_cell = Some(placement);
+            w.target_cell = None;
+        }
+
+        seek_adjacent_work_all(&mut state, lvl);
+        let w = state.workers.get(&wid).unwrap();
+        assert_eq!(w.target_cell, Some(target));
     }
 
     #[test]

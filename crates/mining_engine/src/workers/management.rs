@@ -13,8 +13,8 @@ use crate::commands::ApplyResult;
 use crate::state::cell_access::{cell_by_coord, cell_by_coord_mut};
 use crate::state::{BalanceConfig, EngineState};
 use crate::workers::assignment::{
-    assign_worker_to_target_cell, detach_worker, restore_assignment, snapshot_assignment,
-    stop_worker, try_auto_continue,
+    assign_worker_to_target_cell, detach_worker, restore_assignment, seek_adjacent_deposit,
+    snapshot_assignment, stop_worker,
 };
 use crate::workers::model::{Worker, WorkerStatus};
 
@@ -54,19 +54,7 @@ pub fn place_worker_and_seek_work(
         w.target_cell = None;
         w.state = WorkerStatus::Working;
     }
-    for &(dx, dy) in &NEIGHBOR_OFFSETS {
-        let neighbor = CellCoord::new(position_coord.0 + dx, position_coord.1 + dy);
-        if !is_workable_deposit(state, level_id, neighbor) {
-            continue;
-        }
-        let Some(target_id) = cell_by_coord(state, level_id, neighbor).map(|c| c.id) else {
-            continue;
-        };
-        if assign_worker_to_target_cell(state, worker_id, target_id, position_id).ok {
-            return;
-        }
-    }
-    try_auto_continue(state, level_id, worker_id);
+    seek_adjacent_deposit(state, level_id, worker_id, position_id, position_coord);
 }
 
 /// Разместить нового работника на карте (Go `deploy_worker`).
