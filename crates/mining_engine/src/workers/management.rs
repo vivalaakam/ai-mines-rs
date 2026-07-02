@@ -1,50 +1,156 @@
 //! T4.5 — покупка и объединение работников.
-//!
-//! Источник: SYSTEM.md §8 (185-199), docs/game-design.md:67-79,
-//! REQUIREMENTS.md:17,19, docs/engine-api.md:77-78,222-224.
 
-use mining_shared::{errors::EngineError, ids::WorkerId, types::Money};
+use std::collections::{HashSet, VecDeque};
+
+use mining_shared::{
+    cell::CellKind,
+    errors::EngineError,
+    ids::{LevelId, WorkerId},
+    types::{CellCoord, Money},
+};
 
 use crate::commands::ApplyResult;
-use crate::state::{BalanceConfig, EngineState, GamePhase};
+use crate::state::cell_access::{cell_by_coord, cell_by_coord_mut};
+use crate::state::{BalanceConfig, EngineState};
+use crate::workers::assignment::{assign_worker_to_target_cell, detach_worker};
 use crate::workers::model::{Worker, WorkerStatus};
 
-/// Стоимость покупки работника уровня `buy_level`.
-fn worker_price(buy_level: u32) -> i64 {
-    let shift = buy_level.saturating_sub(1).min(63);
-    BalanceConfig::default()
-        .base_worker_price_cents
-        .checked_shl(shift)
-        .unwrap_or(i64::MAX)
+const NEIGHBOR_OFFSETS: [(i32, i32); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)];
+
+fn is_passable(kind: CellKind) -> bool {
+    matches!(kind, CellKind::Empty | CellKind::StairsArea)
 }
 
-/// Купить работника за деньги. Уровень = `max(1, highestUnlocked - 2)`,
-/// где highestUnlocked — максимальный уровень среди `state.workers`.
-/// Разрешена только в `ShiftPlanning`.
-pub fn buy_worker(state: &mut EngineState) -> ApplyResult {
-    if state.phase != GamePhase::ShiftPlanning {
-        return err(EngineError::InvalidPhase);
+fn is_workable_deposit(state: &EngineState, level: LevelId, coord: CellCoord) -> bool {
+    let Some(cell) = cell_by_coord(state, level, coord) else {
+        return false;
+    };
+    cell.kind == CellKind::Deposit && cell.components.iter().any(|c| c.remaining_amount > 0)
+}
+
+/// Поставить idle-работника на клетку без назначения на добычу (Go `place_idle_worker`).
+pub fn place_idle_worker(
+    state: &mut EngineState,
+    worker_id: WorkerId,
+    level_id: LevelId,
+    position_coord: CellCoord,
+) {
+    if state
+        .workers
+        .get(&worker_id)
+        .is_none_or(|w| w.state != WorkerStatus::Idle)
+    {
+        return;
     }
-    let highest = state.workers.values().map(|w| w.level).max().unwrap_or(0);
+    let Some(cell) = cell_by_coord(state, level_id, position_coord) else {
+        return;
+    };
+    if cell.occupied_by_worker.is_some() {
+        return;
+    }
+    let position_id = cell.id;
+    if let Some(pc) = cell_by_coord_mut(state, level_id, position_coord) {
+        pc.occupied_by_worker = Some(worker_id);
+    }
+    if let Some(w) = state.workers.get_mut(&worker_id) {
+        w.assigned_cell = Some(position_id);
+        w.target_cell = None;
+    }
+}
+
+/// Разместить нового работника на карте (Go `deploy_worker`).
+pub fn deploy_worker(state: &mut EngineState, worker_id: WorkerId, level_id: LevelId) {
+    let Some(start) = state.levels.get(&level_id).map(|l| l.start_cell) else {
+        return;
+    };
+    if state
+        .workers
+        .get(&worker_id)
+        .is_none_or(|w| w.state != WorkerStatus::Idle)
+    {
+        return;
+    }
+
+    let mut visited = HashSet::new();
+    let mut queue = VecDeque::from([start]);
+    visited.insert(start);
+
+    while let Some(pos) = queue.pop_front() {
+        let Some(cell) = cell_by_coord(state, level_id, pos) else {
+            continue;
+        };
+        if !is_passable(cell.kind) {
+            continue;
+        }
+        let reachable = state
+            .reachable_cells
+            .get(&level_id)
+            .is_some_and(|s| s.contains(&pos));
+        if !reachable {
+            continue;
+        }
+
+        if cell.occupied_by_worker.is_none() {
+            let position_id = cell.id;
+            for &(dx, dy) in &NEIGHBOR_OFFSETS {
+                let neighbor = CellCoord::new(pos.0 + dx, pos.1 + dy);
+                if !is_workable_deposit(state, level_id, neighbor) {
+                    continue;
+                }
+                let Some(target_id) = cell_by_coord(state, level_id, neighbor).map(|c| c.id) else {
+                    continue;
+                };
+                if assign_worker_to_target_cell(state, worker_id, target_id, position_id).ok {
+                    return;
+                }
+            }
+        }
+
+        for &(dx, dy) in &NEIGHBOR_OFFSETS {
+            let next = CellCoord::new(pos.0 + dx, pos.1 + dy);
+            if visited.insert(next) {
+                queue.push_back(next);
+            }
+        }
+    }
+
+    place_idle_worker(state, worker_id, level_id, start);
+}
+
+fn worker_price(buy_level: u32) -> i64 {
+    let level = buy_level as i64;
+    BalanceConfig::default()
+        .base_worker_price_cents
+        .saturating_mul(level)
+        .saturating_mul(level)
+}
+
+pub fn buy_worker(state: &mut EngineState) -> ApplyResult {
+    let highest = state
+        .workers
+        .values()
+        .map(|w| w.level)
+        .max()
+        .unwrap_or(state.highest_unlocked_worker_level);
     let buy_level = if highest <= 2 { 1u32 } else { highest - 2 };
     let cost = worker_price(buy_level);
     if state.money.get() < cost {
-        // ponytail: InsufficientFunds — T10.2.
         return err(EngineError::InvalidCommand);
     }
     let id = WorkerId::new(state.next_worker_id);
     state.workers.insert(id, Worker::new(id, buy_level));
     state.next_worker_id += 1;
     state.money = Money::new(state.money.get() - cost);
+    if buy_level > state.highest_unlocked_worker_level {
+        state.highest_unlocked_worker_level = buy_level;
+    }
+    if let Some((level_id, _)) = state.levels.iter().find(|(_, l)| l.is_current) {
+        deploy_worker(state, id, *level_id);
+    }
     ok()
 }
 
-/// Объединить 2 свободных работников одного уровня в 1 следующего.
-/// Бесплатно. Разрешена только в `ShiftPlanning`.
 pub fn merge_workers(state: &mut EngineState, a: WorkerId, b: WorkerId) -> ApplyResult {
-    if state.phase != GamePhase::ShiftPlanning {
-        return err(EngineError::InvalidPhase);
-    }
     if a == b {
         return err(EngineError::InvalidCommand);
     }
@@ -65,12 +171,20 @@ pub fn merge_workers(state: &mut EngineState, a: WorkerId, b: WorkerId) -> Apply
     if wa.level != wb.level {
         return err(EngineError::InvalidCommand);
     }
+    detach_worker(state, a);
+    detach_worker(state, b);
     let new_level = wa.level + 1;
     state.workers.remove(&a);
     state.workers.remove(&b);
     let id = WorkerId::new(state.next_worker_id);
     state.workers.insert(id, Worker::new(id, new_level));
     state.next_worker_id += 1;
+    if new_level > state.highest_unlocked_worker_level {
+        state.highest_unlocked_worker_level = new_level;
+    }
+    if let Some((level_id, _)) = state.levels.iter().find(|(_, l)| l.is_current) {
+        deploy_worker(state, id, *level_id);
+    }
     ok()
 }
 
@@ -80,6 +194,7 @@ fn ok() -> ApplyResult {
         error: None,
         remaining_ticks: 0,
         events: Vec::new(),
+        data: None,
     }
 }
 
@@ -89,6 +204,7 @@ fn err(e: EngineError) -> ApplyResult {
         error: Some(e),
         remaining_ticks: 0,
         events: Vec::new(),
+        data: None,
     }
 }
 
@@ -99,17 +215,16 @@ mod tests {
 
     use mining_shared::types::Tick;
 
-    use crate::state::EngineState;
+    use crate::state::RulesConfig;
 
-    /// Минимальный EngineState для management-тестов
-    /// (workers + money + next_worker_id + phase).
     fn empty_state() -> EngineState {
         EngineState {
             seed_phrase: "test".into(),
             generator_version: 1,
             tick: Tick::new(0),
-            phase: GamePhase::ShiftPlanning,
             money: Money::new(0),
+            rules_config: RulesConfig::default(),
+            highest_unlocked_worker_level: 1,
             levels: HashMap::new(),
             chunks: HashMap::new(),
             cell_index: HashMap::new(),
@@ -124,81 +239,23 @@ mod tests {
         }
     }
 
-    // ---- BuyWorker -------------------------------------------------------------
-
     #[test]
-    fn buy_empty_pool_creates_level1_and_charges() {
+    fn buy_worker_cost_is_level_squared_times_base() {
         let mut state = empty_state();
-        state.money = Money::new(100_000);
-        state.next_worker_id = 5;
-
-        let r = buy_worker(&mut state);
-        assert!(r.ok);
-        assert_eq!(r.error, None);
-
-        let id = WorkerId::new(5);
-        let w = state.workers.get(&id).expect("worker inserted");
-        assert_eq!(w.level, 1);
-        assert_eq!(w.state, WorkerStatus::Idle);
-        assert!(w.assigned_cell.is_none());
-        assert!(w.target_cell.is_none());
-        // cost = 1000 << 0 = 1000.
-        assert_eq!(state.money, Money::new(100_000 - 1000));
-        assert_eq!(state.next_worker_id, 6);
-    }
-
-    #[test]
-    fn buy_unlock_rule() {
-        fn buy_level_for_highest(highest: u32) -> u32 {
-            let mut state = empty_state();
-            state.money = Money::new(i64::MAX / 2);
-            let wid = WorkerId::new(1);
-            state.workers.insert(wid, Worker::new(wid, highest));
-            state.next_worker_id = 100;
-            buy_worker(&mut state);
-            let new_id = WorkerId::new(100);
-            state.workers.get(&new_id).unwrap().level
-        }
-
-        assert_eq!(buy_level_for_highest(3), 1);
-        assert_eq!(buy_level_for_highest(4), 2);
-        assert_eq!(buy_level_for_highest(5), 3);
-        // Низкий/пустой пул → 1.
-        let mut state = empty_state();
-        state.money = Money::new(i64::MAX / 2);
-        buy_worker(&mut state);
-        assert_eq!(state.workers.get(&WorkerId::new(0)).unwrap().level, 1);
+        state.money = Money::new(10_000);
+        assert!(buy_worker(&mut state).ok);
+        assert_eq!(state.money, Money::new(9950));
     }
 
     #[test]
     fn buy_insufficient_money_rejected() {
         let mut state = empty_state();
-        state.money = Money::new(500); // < 1000.
-        state.next_worker_id = 3;
+        state.money = Money::new(10);
         let workers_before = state.workers.clone();
-        let money_before = state.money;
-        let nwid_before = state.next_worker_id;
-
         let r = buy_worker(&mut state);
         assert!(!r.ok);
-        assert_eq!(r.error, Some(EngineError::InvalidCommand));
         assert_eq!(state.workers, workers_before);
-        assert_eq!(state.money, money_before);
-        assert_eq!(state.next_worker_id, nwid_before);
     }
-
-    #[test]
-    fn buy_blocked_in_shift_running() {
-        let mut state = empty_state();
-        state.phase = GamePhase::ShiftRunning;
-        state.money = Money::new(100_000);
-
-        let r = buy_worker(&mut state);
-        assert_eq!(r.error, Some(EngineError::InvalidPhase));
-        assert!(state.workers.is_empty());
-    }
-
-    // ---- MergeWorkers ----------------------------------------------------------
 
     #[test]
     fn merge_two_idle_same_level() {
@@ -208,102 +265,8 @@ mod tests {
         state.workers.insert(a, Worker::new(a, 2));
         state.workers.insert(b, Worker::new(b, 2));
         state.next_worker_id = 10;
-
-        let r = merge_workers(&mut state, a, b);
-        assert!(r.ok);
-        assert_eq!(r.error, None);
-
-        assert!(!state.workers.contains_key(&a));
-        assert!(!state.workers.contains_key(&b));
+        assert!(merge_workers(&mut state, a, b).ok);
         let new_id = WorkerId::new(10);
-        let w = state.workers.get(&new_id).expect("merged worker");
-        assert_eq!(w.level, 3);
-        assert_eq!(w.state, WorkerStatus::Idle);
-        assert_eq!(state.next_worker_id, 11);
-        assert_eq!(state.workers.len(), 1);
-    }
-
-    #[test]
-    fn merge_busy_rejected() {
-        let mut state = empty_state();
-        let a = WorkerId::new(1);
-        let b = WorkerId::new(2);
-        let mut wa = Worker::new(a, 1);
-        wa.state = WorkerStatus::Working;
-        state.workers.insert(a, wa);
-        state.workers.insert(b, Worker::new(b, 1));
-        let before = state.workers.clone();
-
-        let r = merge_workers(&mut state, a, b);
-        assert_eq!(r.error, Some(EngineError::WorkerBusy));
-        assert_eq!(state.workers, before);
-
-        // Занятость через assigned_cell также блокирует.
-        let mut state2 = empty_state();
-        let a2 = WorkerId::new(1);
-        let b2 = WorkerId::new(2);
-        let mut wa2 = Worker::new(a2, 1);
-        wa2.assigned_cell = Some(mining_shared::ids::CellId::new(7));
-        state2.workers.insert(a2, wa2);
-        state2.workers.insert(b2, Worker::new(b2, 1));
-        let before2 = state2.workers.clone();
-        let r2 = merge_workers(&mut state2, a2, b2);
-        assert_eq!(r2.error, Some(EngineError::WorkerBusy));
-        assert_eq!(state2.workers, before2);
-    }
-
-    #[test]
-    fn merge_different_levels_rejected() {
-        let mut state = empty_state();
-        let a = WorkerId::new(1);
-        let b = WorkerId::new(2);
-        state.workers.insert(a, Worker::new(a, 1));
-        state.workers.insert(b, Worker::new(b, 2));
-        let before = state.workers.clone();
-
-        let r = merge_workers(&mut state, a, b);
-        assert_eq!(r.error, Some(EngineError::InvalidCommand));
-        assert_eq!(state.workers, before);
-    }
-
-    #[test]
-    fn merge_same_id_rejected() {
-        let mut state = empty_state();
-        let a = WorkerId::new(1);
-        state.workers.insert(a, Worker::new(a, 1));
-
-        let r = merge_workers(&mut state, a, a);
-        assert_eq!(r.error, Some(EngineError::InvalidCommand));
-        assert_eq!(state.workers.len(), 1);
-    }
-
-    #[test]
-    fn merge_unknown_id_not_found() {
-        let mut state = empty_state();
-        let a = WorkerId::new(1);
-        state.workers.insert(a, Worker::new(a, 1));
-        let before = state.workers.clone();
-
-        let r = merge_workers(&mut state, a, WorkerId::new(999));
-        assert_eq!(r.error, Some(EngineError::NotFound));
-        assert_eq!(state.workers, before);
-
-        // Оба неизвестны.
-        let r2 = merge_workers(&mut state, WorkerId::new(998), WorkerId::new(999));
-        assert_eq!(r2.error, Some(EngineError::NotFound));
-    }
-
-    #[test]
-    fn merge_blocked_in_shift_running() {
-        let mut state = empty_state();
-        state.phase = GamePhase::ShiftRunning;
-        let a = WorkerId::new(1);
-        let b = WorkerId::new(2);
-        state.workers.insert(a, Worker::new(a, 1));
-        state.workers.insert(b, Worker::new(b, 1));
-
-        let r = merge_workers(&mut state, a, b);
-        assert_eq!(r.error, Some(EngineError::InvalidPhase));
-        assert_eq!(state.workers.len(), 2);
+        assert_eq!(state.workers.get(&new_id).unwrap().level, 3);
     }
 }

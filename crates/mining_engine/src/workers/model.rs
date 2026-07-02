@@ -2,12 +2,18 @@
 //!
 //! Источник: docs/game-design.md:63-66,83, TASKS.md T4.1.
 //!
-//! Скорость: `speed(L) = 2^(L-1)` компонент/тик (удвоение на каждый уровень).
-//! Точная скорость не зафиксирована SYSTEM.md §18; используем рекомендацию
-//! game-design.md:64. ponytail: целочисленная степень двойки; если спека
-//! уточнит базовую скорость/формулу — заменить `worker_speed`.
+//! Скорость: `speed(L) = L` (как `lua/config/balance.lua` в ai-mines-go).
 
 use mining_shared::ids::{CellId, WorkerId};
+
+/// Сторона, с которой работник разрабатывает целевую клетку.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MiningSide {
+    North,
+    South,
+    West,
+    East,
+}
 
 /// Состояние работника (docs/game-design.md, persistence.md).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -47,23 +53,33 @@ impl Worker {
         }
     }
 
-    /// Скорость разработки: `2^(level-1)` компонент/тик.
+    /// Скорость разработки: `level` компонент/тик (Go-reference).
     pub fn speed(&self) -> u64 {
         worker_speed(self.level)
     }
 }
 
 /// Скорость разработки работника уровня `level` (компонент/тик).
-///
-/// `level == 0` трактуется как 1 (защита от underflow; ponytail: уровень ≥1
-/// по спеке, но защита дешёвая).
 pub fn worker_speed(level: u32) -> u64 {
-    if level == 0 {
-        return 1;
+    level.max(1) as u64
+}
+
+/// Сторона placement относительно target (4-связность).
+pub fn side_of(
+    target: mining_shared::types::CellCoord,
+    position: mining_shared::types::CellCoord,
+) -> Option<MiningSide> {
+    if position.0 == target.0 && position.1 == target.1 - 1 {
+        Some(MiningSide::North)
+    } else if position.0 == target.0 && position.1 == target.1 + 1 {
+        Some(MiningSide::South)
+    } else if position.0 == target.0 - 1 && position.1 == target.1 {
+        Some(MiningSide::West)
+    } else if position.0 == target.0 + 1 && position.1 == target.1 {
+        Some(MiningSide::East)
+    } else {
+        None
     }
-    // ponytail: насыщаем сдвиг при level >= 64 (нереально, но дёшево и без panic).
-    let shift = (level - 1).min(63);
-    1u64 << shift
 }
 
 #[cfg(test)]
@@ -71,20 +87,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn speed_doubles_per_level() {
-        // Уровень → скорость: удвоение на каждый уровень (требование задачи).
+    fn speed_scales_linearly_with_level() {
         assert_eq!(worker_speed(1), 1);
         assert_eq!(worker_speed(2), 2);
-        assert_eq!(worker_speed(3), 4);
-        assert_eq!(worker_speed(4), 8);
-        // Монотонность.
+        assert_eq!(worker_speed(3), 3);
+        assert_eq!(worker_speed(5), 5);
         assert!(worker_speed(3) > worker_speed(2));
-        assert!(worker_speed(2) > worker_speed(1));
-        // Защита level==0.
         assert_eq!(worker_speed(0), 1);
-        // Насыщение сдвига: level>=64 не паникует, фиксируется на 2^63.
-        assert_eq!(worker_speed(64), 1u64 << 63);
-        assert_eq!(worker_speed(100), 1u64 << 63);
+    }
+
+    #[test]
+    fn side_of_adjacent_cells() {
+        use mining_shared::types::CellCoord;
+        let t = CellCoord::new(10, 10);
+        assert_eq!(side_of(t, CellCoord::new(10, 9)), Some(MiningSide::North));
+        assert_eq!(side_of(t, CellCoord::new(10, 11)), Some(MiningSide::South));
+        assert_eq!(side_of(t, CellCoord::new(9, 10)), Some(MiningSide::West));
+        assert_eq!(side_of(t, CellCoord::new(11, 10)), Some(MiningSide::East));
+        assert_eq!(side_of(t, CellCoord::new(10, 10)), None);
     }
 
     #[test]
@@ -95,6 +115,6 @@ mod tests {
         assert_eq!(w.state, WorkerStatus::Idle);
         assert!(w.assigned_cell.is_none());
         assert!(w.target_cell.is_none());
-        assert_eq!(w.speed(), 4);
+        assert_eq!(w.speed(), 3);
     }
 }

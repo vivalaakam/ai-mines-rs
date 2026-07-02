@@ -2,9 +2,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use mining_engine::{
-    EngineState, GamePhase,
+    EngineState,
     generation::chunk::{CHUNK_SIZE, Chunk},
-    state::{CellState, LevelState, OrderRequirement, OrderState, OrderStatus, StorageState},
+    state::{
+        CellState, LevelState, OrderAllocationMode, OrderRequirement, OrderState, OrderStatus,
+        RulesConfig, StorageState,
+    },
     workers::model::{Worker, WorkerStatus},
 };
 use mining_shared::{
@@ -24,23 +27,24 @@ impl PersistenceAdapter {
         let tx = conn.transaction()?;
 
         tx.execute(
-            "insert into saves(seed_phrase,generator_version,tick,phase,money,next_cell_id,next_worker_id)
-             values(?1,?2,?3,?4,?5,?6,?7)",
+            "insert into saves(seed_phrase,generator_version,tick,money,next_cell_id,next_worker_id,rules_config,highest_unlocked_worker_level)
+             values(?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
                 state.seed_phrase,
                 state.generator_version,
                 u64_to_i64(state.tick.get()),
-                phase_to_str(state.phase),
                 state.money.get(),
                 state.next_cell_id,
-                state.next_worker_id
+                state.next_worker_id,
+                rules_to_str(&state.rules_config),
+                state.highest_unlocked_worker_level,
             ],
         )?;
 
         for level in state.levels.values() {
             tx.execute(
-                "insert into levels(id,size,start_x,start_y,descent_x,descent_y,is_current)
-                 values(?1,?2,?3,?4,?5,?6,?7)",
+                "insert into levels(id,size,start_x,start_y,descent_x,descent_y,is_current,depth,stairs_reachable,next_level_id)
+                 values(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
                 params![
                     level.id.get(),
                     level.size,
@@ -48,7 +52,10 @@ impl PersistenceAdapter {
                     level.start_cell.y(),
                     level.descent_cell.x(),
                     level.descent_cell.y(),
-                    level.is_current
+                    level.is_current,
+                    level.depth,
+                    level.stairs_reachable,
+                    level.next_level_id.map(|id| id.get()),
                 ],
             )?;
         }
@@ -136,13 +143,15 @@ impl PersistenceAdapter {
             )?;
             for (idx, req) in order.requirements.iter().enumerate() {
                 tx.execute(
-                    "insert into order_requirements(order_id,idx,resource_id,amount)
-                     values(?1,?2,?3,?4)",
+                    "insert into order_requirements(order_id,idx,resource_id,required_amount,delivered_amount,price_per_unit)
+                     values(?1,?2,?3,?4,?5,?6)",
                     params![
                         order.id.get(),
                         idx as u32,
                         req.resource_id.get(),
-                        u64_to_i64(req.amount)
+                        u64_to_i64(req.required_amount),
+                        u64_to_i64(req.delivered_amount),
+                        req.price_per_unit,
                     ],
                 )?;
             }
@@ -201,10 +210,11 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
             seed_phrase text not null,
             generator_version integer not null,
             tick integer not null,
-            phase text not null,
             money integer not null,
             next_cell_id integer not null,
-            next_worker_id integer not null
+            next_worker_id integer not null,
+            rules_config text not null default '',
+            highest_unlocked_worker_level integer not null default 1
         );
         create table if not exists levels(
             id integer primary key,
@@ -213,7 +223,10 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
             start_y integer not null,
             descent_x integer not null,
             descent_y integer not null,
-            is_current integer not null
+            is_current integer not null,
+            depth integer not null default 1,
+            stairs_reachable integer not null default 0,
+            next_level_id integer
         );
         create table if not exists chunks(
             level_id integer not null,
@@ -268,14 +281,32 @@ pub fn apply_migrations(conn: &Connection) -> Result<()> {
             order_id integer not null,
             idx integer not null,
             resource_id integer not null,
-            amount integer not null,
+            required_amount integer not null,
+            delivered_amount integer not null default 0,
+            price_per_unit integer not null default 1,
             primary key(order_id,idx)
         );
         create table if not exists unlocked_resources(resource_id integer primary key);
         create table if not exists reachable_cells(level_id integer not null,x integer not null,y integer not null);
         create table if not exists scouted_cells(level_id integer not null,x integer not null,y integer not null);
         ",
-    )
+    )?;
+    migrate_levels_columns(conn)
+}
+
+fn migrate_levels_columns(conn: &Connection) -> Result<()> {
+    let has_depth: bool = conn
+        .prepare("pragma table_info(levels)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .any(|name| name.as_deref() == Ok("depth"));
+    if !has_depth {
+        conn.execute_batch(
+            "alter table levels add column depth integer not null default 1;
+             alter table levels add column stairs_reachable integer not null default 0;
+             alter table levels add column next_level_id integer;",
+        )?;
+    }
+    Ok(())
 }
 
 fn clear_all(conn: &Connection) -> Result<()> {
@@ -289,21 +320,23 @@ fn clear_all(conn: &Connection) -> Result<()> {
 
 fn load_save_row(conn: &Connection) -> Result<EngineState> {
     conn.query_row(
-        "select seed_phrase,generator_version,tick,phase,money,next_cell_id,next_worker_id from saves limit 1",
+        "select seed_phrase,generator_version,tick,money,next_cell_id,next_worker_id,rules_config,highest_unlocked_worker_level from saves limit 1",
         [],
         |row| {
+            let rules_raw: String = row.get(6)?;
             Ok(EngineState {
                 seed_phrase: row.get(0)?,
                 generator_version: row.get(1)?,
                 tick: Tick::new(i64_to_u64(row.get(2)?)),
-                phase: str_to_phase(row.get::<_, String>(3)?.as_str()),
-                money: Money::new(row.get(4)?),
+                money: Money::new(row.get(3)?),
+                rules_config: str_to_rules(&rules_raw),
+                highest_unlocked_worker_level: row.get(7)?,
                 levels: HashMap::new(),
                 chunks: HashMap::new(),
                 cell_index: HashMap::new(),
-                next_cell_id: row.get(5)?,
+                next_cell_id: row.get(4)?,
                 workers: HashMap::new(),
-                next_worker_id: row.get(6)?,
+                next_worker_id: row.get(5)?,
                 storages: HashMap::new(),
                 orders: HashMap::new(),
                 unlocked_resources: HashSet::new(),
@@ -315,15 +348,19 @@ fn load_save_row(conn: &Connection) -> Result<EngineState> {
 }
 
 fn load_levels(conn: &Connection, state: &mut EngineState) -> Result<()> {
-    let mut stmt =
-        conn.prepare("select id,size,start_x,start_y,descent_x,descent_y,is_current from levels")?;
+    let mut stmt = conn.prepare(
+        "select id,size,start_x,start_y,descent_x,descent_y,is_current,depth,stairs_reachable,next_level_id from levels",
+    )?;
     for row in stmt.query_map([], |row| {
         Ok(LevelState {
             id: LevelId::new(row.get(0)?),
+            depth: row.get(7)?,
             size: row.get(1)?,
             start_cell: CellCoord::new(row.get(2)?, row.get(3)?),
             descent_cell: CellCoord::new(row.get(4)?, row.get(5)?),
             is_current: row.get(6)?,
+            stairs_reachable: row.get::<_, i32>(8)? != 0,
+            next_level_id: row.get::<_, Option<u32>>(9)?.map(LevelId::new),
         })
     })? {
         let level = row?;
@@ -452,15 +489,63 @@ fn load_orders(conn: &Connection, state: &mut EngineState) -> Result<()> {
 
 fn load_order_requirements(conn: &Connection, order_id: OrderId) -> Result<Vec<OrderRequirement>> {
     let mut stmt = conn.prepare(
-        "select resource_id,amount from order_requirements where order_id=?1 order by idx",
+        "select resource_id,required_amount,delivered_amount,price_per_unit from order_requirements where order_id=?1 order by idx",
     )?;
     stmt.query_map(params![order_id.get()], |row| {
         Ok(OrderRequirement {
             resource_id: ResourceId::new(row.get(0)?),
-            amount: i64_to_u64(row.get(1)?),
+            required_amount: i64_to_u64(row.get(1)?),
+            delivered_amount: i64_to_u64(row.get(2)?),
+            price_per_unit: row.get(3)?,
         })
     })?
     .collect()
+}
+
+fn rules_to_str(rules: &RulesConfig) -> String {
+    let mode = match rules.order_allocation_mode {
+        OrderAllocationMode::Proportional => "proportional",
+        OrderAllocationMode::PriorityBased => "priority_based",
+    };
+    format!(
+        "{}|{}|{}|{}|{}|{}",
+        mode,
+        rules.order_arrival_interval_ticks,
+        rules.order_arrival_chance,
+        rules.order_shipment_interval_ticks,
+        rules.max_available_orders,
+        rules.order_lifetime_ticks
+    )
+}
+
+fn str_to_rules(raw: &str) -> RulesConfig {
+    let mut defaults = RulesConfig::default();
+    let Some((mode, rest)) = raw.split_once('|') else {
+        return defaults;
+    };
+    defaults.order_allocation_mode = match mode {
+        "priority_based" => OrderAllocationMode::PriorityBased,
+        _ => OrderAllocationMode::Proportional,
+    };
+    let mut parts = rest.split('|');
+    if let Some(v) = parts.next() {
+        defaults.order_arrival_interval_ticks =
+            v.parse().unwrap_or(defaults.order_arrival_interval_ticks);
+    }
+    if let Some(v) = parts.next() {
+        defaults.order_arrival_chance = v.parse().unwrap_or(defaults.order_arrival_chance);
+    }
+    if let Some(v) = parts.next() {
+        defaults.order_shipment_interval_ticks =
+            v.parse().unwrap_or(defaults.order_shipment_interval_ticks);
+    }
+    if let Some(v) = parts.next() {
+        defaults.max_available_orders = v.parse().unwrap_or(defaults.max_available_orders);
+    }
+    if let Some(v) = parts.next() {
+        defaults.order_lifetime_ticks = v.parse().unwrap_or(defaults.order_lifetime_ticks);
+    }
+    defaults
 }
 
 fn load_coord_sets(
@@ -479,20 +564,6 @@ fn load_coord_sets(
         target.entry(level_id).or_default().insert(coord);
     }
     Ok(())
-}
-
-fn phase_to_str(value: GamePhase) -> &'static str {
-    match value {
-        GamePhase::ShiftRunning => "running",
-        GamePhase::ShiftPlanning => "planning",
-    }
-}
-
-fn str_to_phase(value: &str) -> GamePhase {
-    match value {
-        "planning" => GamePhase::ShiftPlanning,
-        _ => GamePhase::ShiftRunning,
-    }
 }
 
 fn cell_kind_to_str(value: CellKind) -> &'static str {
@@ -604,7 +675,7 @@ mod tests {
     use super::*;
     use mining_engine::{
         EngineCommand, GameEngine, GameEngineImpl,
-        state::{BalanceConfig, NewGameConfig},
+        state::{BalanceConfig, NewGameConfig, RulesConfig},
     };
 
     #[test]
@@ -630,8 +701,8 @@ mod tests {
             base_level_size: 5,
             level_size_multiplier: 1.10,
             max_level_size: 10,
-            allow_worker_reassignment_during_shift: true,
             balance: BalanceConfig::default(),
+            rules: RulesConfig::default(),
         };
         let engine = GameEngineImpl::new(config);
         let state = engine.export_state();
@@ -645,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn new_game_shift_planning_next_shift_with_mid_save_load() {
+    fn tick_save_load_round_trip() {
         let path =
             std::env::temp_dir().join(format!("ai_mines_midshift_{}.sqlite", std::process::id()));
         let config = NewGameConfig {
@@ -653,19 +724,17 @@ mod tests {
             base_level_size: 5,
             level_size_multiplier: 1.10,
             max_level_size: 10,
-            allow_worker_reassignment_during_shift: true,
             balance: BalanceConfig::default(),
+            rules: RulesConfig::default(),
         };
         let mut engine = GameEngineImpl::new(config);
-        assert!(engine.apply(EngineCommand::Tick { ticks_passed: 300 }).ok);
-        assert!(engine.apply(EngineCommand::StartNextShift).ok);
         assert!(engine.apply(EngineCommand::Tick { ticks_passed: 120 }).ok);
         let state = engine.export_state();
         PersistenceAdapter::save(&state, &path).unwrap();
         let loaded = PersistenceAdapter::load(&path).unwrap();
         let _ = std::fs::remove_file(path);
         assert_eq!(loaded.tick, state.tick);
-        assert_eq!(loaded.phase, state.phase);
+        assert_eq!(loaded.money, state.money);
         assert_eq!(loaded.levels, state.levels);
     }
 }

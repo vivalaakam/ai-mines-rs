@@ -1,33 +1,16 @@
-//! T3.4 — создание уровня: `size × size` чанков вокруг центра (0,0),
+//! T3.4 — создание уровня: Go-reference генератор (5×5 чанков вокруг (0,0)),
 //! стартовая область 3×3, зона спуска 3×3 и гарантия пути start→stairs.
 //!
-//! Источник: docs/game-design.md:193-205, REQUIREMENTS.md, TASKS.md T3.4.
-//!
-//! Порядок укладки уровня поверх сгенерированных чанков:
-//!   1. генерация `size × size` чанков (T3.3 `generate_chunk`);
-//!   2. L-коридор от центра старта до центра спуска (Deposit, rock-only);
-//!   3. стартовая зона 3×3 (Empty/Scouted/Reachable) — перекрывает конец коридора;
-//!   4. зона спуска 3×3 (StairsArea/Unknown/Unreachable) — перекрывает второй конец.
-//!
-//! Коридор идёт ДО зон, поэтому зоны гарантированно перекрывают его концы и
-//! не затираются разрабатываемыми клетками.
+//! Источник: ai-mines-go/lua/generation/*, REQUIREMENTS.md, TASKS.md T3.4.
 
-use mining_shared::{
-    cell::{CellAccessibility, CellKind, CellVisibility},
-    ids::{CellId, LevelId},
-    types::{CellCoord, ChunkCoord},
-};
+use mining_shared::{ids::LevelId, types::CellCoord};
 
-use crate::generation::chunk::{CHUNK_SIZE, cell_coord, chunk_of, local_of};
-use crate::generation::generator::{generate_chunk, make_deposit_components};
-use crate::state::{CellState, EngineState, NewGameConfig};
+use crate::generation::go_adapter::create_level_from_go;
+use crate::state::{EngineState, NewGameConfig};
 
 /// Размер стартовой зоны и зоны спуска (квадрат `N × N`).
 pub const START_AREA: usize = 3;
 pub const STAIRS_AREA: usize = 3;
-
-/// Локальный центр чанка (используется для размещения зон 3×3).
-const LOCAL_CENTER: usize = CHUNK_SIZE / 2; // 16
 
 /// Размер уровня по глубине: `clamp(base · mult^(depth-1), max)`.
 ///
@@ -44,160 +27,14 @@ pub fn level_size(depth: u32, base: u32, mult: f32, max: u32) -> u32 {
     s.min(max).max(3)
 }
 
-/// Создать уровень `level_id` в `state`: сгенерировать чанки, проложить коридор,
-/// выставить стартовую зону и зону спуска. Возвращает `(start_cell, descent_cell)`.
-///
-/// Обновляет `state.chunks`, `state.cell_index`, `state.next_cell_id`.
-/// `state.levels` НЕ трогает — вызывающий вставляет `LevelState` отдельно.
+/// Создать уровень `level_id` в `state`: Go-reference 5×5 + path/stairs.
+/// Возвращает `(start_cell, descent_cell)`.
 pub fn create_level(
     state: &mut EngineState,
     level_id: LevelId,
     config: &NewGameConfig,
 ) -> (CellCoord, CellCoord) {
-    let depth = level_id.get();
-    let size = level_size(
-        depth,
-        config.base_level_size,
-        config.level_size_multiplier,
-        config.max_level_size,
-    );
-    let half = size as i32 / 2;
-    let base = state.next_cell_id;
-
-    // 1. Генерация size × size чанков вокруг центра (0,0).
-    for iy in 0..size {
-        for ix in 0..size {
-            let coord = ChunkCoord::new(ix as i32 - half, iy as i32 - half);
-            let chunk_idx = iy * size + ix;
-            let start_id = CellId::new(base.saturating_add(chunk_idx.saturating_mul(1024)));
-            let chunk = generate_chunk(
-                &config.seed_phrase,
-                level_id,
-                coord,
-                state.generator_version,
-                start_id,
-            );
-            // Заполнение cell_index для всех 1024 клеток чанка.
-            for ly in 0..CHUNK_SIZE {
-                for lx in 0..CHUNK_SIZE {
-                    let cell = chunk.cell(lx, ly);
-                    state.cell_index.insert(cell.id, (level_id, cell.coord));
-                }
-            }
-            state.chunks.insert((level_id, coord), chunk);
-        }
-    }
-    state.next_cell_id = base.saturating_add(size.saturating_mul(size).saturating_mul(1024));
-
-    // Координаты центров зон (глобальные).
-    let start_chunk = ChunkCoord::new(0, 0);
-    let stairs_chunk = ChunkCoord::new(size as i32 - 1 - half, size as i32 - 1 - half);
-    let start_center = cell_coord(start_chunk, LOCAL_CENTER, LOCAL_CENTER);
-    let descent_center = cell_coord(stairs_chunk, LOCAL_CENTER, LOCAL_CENTER);
-
-    // 2. L-коридор от start_center до descent_center: сначала горизонталь по y,
-    // затем вертикаль по x. Клетки коридора → Deposit (rock-only, разрабатываемые).
-    carve_corridor(state, level_id, start_center, descent_center, depth);
-
-    // 3. Стартовая зона 3×3 в чанке (0,0): Empty/Scouted/Reachable.
-    set_zone(state, level_id, start_chunk, START_AREA, |c| {
-        c.kind = CellKind::Empty;
-        c.components = Vec::new();
-        c.visibility = CellVisibility::Scouted;
-        c.accessibility = CellAccessibility::Reachable;
-        c.progress = 0;
-        c.work_target = 0;
-    });
-
-    // 4. Зона спуска 3×3 в нецентральном угловом чанке: StairsArea/Unknown/Unreachable.
-    set_zone(state, level_id, stairs_chunk, STAIRS_AREA, |c| {
-        c.kind = CellKind::StairsArea;
-        c.components = Vec::new();
-        c.visibility = CellVisibility::Unknown;
-        c.accessibility = CellAccessibility::Unreachable;
-        c.progress = 0;
-        c.work_target = 0;
-    });
-
-    (start_center, descent_center)
-}
-
-/// Прорезать L-коридор (ширина 1) между двумя глобальными координатами:
-/// горизонталь по `start.1` от `start.0` до `descent.0`, затем вертикаль по
-/// `descent.0` от `start.1` до `descent.1`. Клетки → Deposit с одним Rock
-/// (разрабатываемая, ratio 1.0), Unknown/Unreachable. Концы перекрываются
-/// зонами, выставленными ПОСЛЕ коридора.
-fn carve_corridor(
-    state: &mut EngineState,
-    level: LevelId,
-    start: CellCoord,
-    descent: CellCoord,
-    depth: u32,
-) {
-    let (sx, sy) = (start.0, start.1);
-    let (dx, dy) = (descent.0, descent.1);
-    // Горизонтальный сегмент: y = sy, x от sx до dx.
-    let x_lo = sx.min(dx);
-    let x_hi = sx.max(dx);
-    for x in x_lo..=x_hi {
-        set_cell_by_coord(state, level, CellCoord::new(x, sy), |c| {
-            c.kind = CellKind::Deposit;
-            c.components = make_deposit_components(depth, &[]);
-            c.visibility = CellVisibility::Unknown;
-            c.accessibility = CellAccessibility::Unreachable;
-            c.progress = 0;
-            c.work_target = 0;
-        });
-    }
-    // Вертикальный сегмент: x = dx, y от sy до dy.
-    let y_lo = sy.min(dy);
-    let y_hi = sy.max(dy);
-    for y in y_lo..=y_hi {
-        set_cell_by_coord(state, level, CellCoord::new(dx, y), |c| {
-            c.kind = CellKind::Deposit;
-            c.components = make_deposit_components(depth, &[]);
-            c.visibility = CellVisibility::Unknown;
-            c.accessibility = CellAccessibility::Unreachable;
-            c.progress = 0;
-            c.work_target = 0;
-        });
-    }
-}
-
-/// Выставить зону `n × n` вокруг локального центра чанка `chunk` через
-/// замыкание `f`. Инвариант: `n % 2 == 1` (чётное `n` сместит «центр»).
-fn set_zone(
-    state: &mut EngineState,
-    level: LevelId,
-    chunk: ChunkCoord,
-    n: usize,
-    f: impl Fn(&mut CellState),
-) {
-    let origin = LOCAL_CENTER - n / 2; // 15 для n=3
-    for dy in 0..n {
-        for dx in 0..n {
-            let lx = origin + dx;
-            let ly = origin + dy;
-            if let Some(ch) = state.chunks.get_mut(&(level, chunk)) {
-                f(ch.cell_mut(lx, ly));
-            }
-        }
-    }
-}
-
-/// Применить замыкание к клетке по глобальной координате, если её чанк есть в
-/// `state.chunks`. Хелпер для по-клеточной мутации без захвата borrow across calls.
-fn set_cell_by_coord(
-    state: &mut EngineState,
-    level: LevelId,
-    coord: CellCoord,
-    f: impl FnOnce(&mut CellState),
-) {
-    let cc = chunk_of(coord);
-    let (lx, ly) = local_of(coord);
-    if let Some(ch) = state.chunks.get_mut(&(level, cc)) {
-        f(ch.cell_mut(lx, ly));
-    }
+    create_level_from_go(state, level_id, config)
 }
 
 #[cfg(test)]
@@ -206,10 +43,11 @@ mod tests {
     use super::*;
     use std::collections::{HashMap, HashSet};
 
-    use crate::state::GamePhase;
-    use mining_shared::cell::CellKind;
+    use crate::generation::chunk::cell_coord;
+    use crate::state::RulesConfig;
+    use mining_shared::cell::{CellAccessibility, CellKind, CellVisibility};
     use mining_shared::ids::LevelId;
-    use mining_shared::types::{CellCoord, Money, Tick};
+    use mining_shared::types::{CellCoord, ChunkCoord, Money, Tick};
 
     fn test_config() -> NewGameConfig {
         NewGameConfig {
@@ -217,8 +55,8 @@ mod tests {
             base_level_size: 5,
             level_size_multiplier: 1.10,
             max_level_size: 100,
-            allow_worker_reassignment_during_shift: true,
             balance: crate::state::BalanceConfig::default(),
+            rules: RulesConfig::default(),
         }
     }
 
@@ -227,7 +65,8 @@ mod tests {
             seed_phrase: "test".into(),
             generator_version: 1,
             tick: Tick::new(0),
-            phase: GamePhase::default(),
+            rules_config: RulesConfig::default(),
+            highest_unlocked_worker_level: 1,
             money: Money::new(0),
             levels: HashMap::new(),
             chunks: HashMap::new(),
@@ -365,14 +204,35 @@ mod tests {
         use crate::GameEngine;
         use crate::commands::EngineCommand;
         use crate::engine::GameEngineImpl;
-        use crate::state::GamePhase;
+        use crate::simulation::reachability::refresh_reachable;
+        use mining_shared::cell::CellKind;
         use mining_shared::ids::LevelId;
 
-        let eng0 = GameEngineImpl::new(test_config());
-        let mut state = eng0.export_state();
-        // ShiftPlanning разрешает DescendToLevel.
-        state.phase = GamePhase::ShiftPlanning;
-        let mut eng = GameEngineImpl::from_state(state, test_config());
+        let mut eng = GameEngineImpl::new(test_config());
+        let lvl = LevelId::new(1);
+        {
+            let mut s = eng.export_state();
+            for ((lid, _cc), ch) in s.chunks.iter_mut() {
+                if *lid != lvl {
+                    continue;
+                }
+                for ly in 0..crate::generation::chunk::CHUNK_SIZE {
+                    for lx in 0..crate::generation::chunk::CHUNK_SIZE {
+                        let c = ch.cell_mut(lx, ly);
+                        if c.kind == CellKind::Deposit {
+                            c.kind = CellKind::Empty;
+                            c.components = Vec::new();
+                        }
+                    }
+                }
+            }
+            refresh_reachable(&mut s, lvl);
+            eng = GameEngineImpl::from_state(s, test_config());
+        }
+        assert!(
+            eng.export_state().levels[&lvl].stairs_reachable,
+            "stairs must be reachable before descend"
+        );
 
         let r = eng.apply(EngineCommand::DescendToLevel);
         assert!(r.ok, "DescendToLevel ok=false: {r:?}");
@@ -389,15 +249,21 @@ mod tests {
             s.levels[&LevelId::new(2)].size >= s.levels[&LevelId::new(1)].size,
             "level size must not shrink"
         );
+    }
 
-        // В ShiftRunning (фаза по умолчанию из new) — InvalidPhase.
-        let eng_default = GameEngineImpl::new(test_config());
-        let mut eng_default = eng_default;
-        let r2 = eng_default.apply(EngineCommand::DescendToLevel);
-        assert!(!r2.ok);
-        assert_eq!(
-            r2.error,
-            Some(mining_shared::errors::EngineError::InvalidPhase)
-        );
+    #[test]
+    fn create_next_level_rejected_when_stairs_unreachable() {
+        use crate::GameEngine;
+        use crate::commands::EngineCommand;
+        use crate::engine::GameEngineImpl;
+        use mining_shared::errors::EngineError;
+        use mining_shared::ids::LevelId;
+
+        let mut eng = GameEngineImpl::new(test_config());
+        let r = eng.apply(EngineCommand::CreateNextLevel {
+            from_level_id: LevelId::new(1),
+        });
+        assert!(!r.ok);
+        assert_eq!(r.error, Some(EngineError::StairsNotReachable));
     }
 }

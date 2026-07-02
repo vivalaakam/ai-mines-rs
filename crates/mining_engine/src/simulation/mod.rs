@@ -2,9 +2,10 @@
 //! трудоёмкость (T4.2), добыча за тик (T4.4).
 
 pub mod cost;
+pub mod levels;
 pub mod mining;
 pub mod orders;
 pub mod reachability;
-pub mod shift;
 pub mod storage;
+pub mod tick;
 pub mod visibility;

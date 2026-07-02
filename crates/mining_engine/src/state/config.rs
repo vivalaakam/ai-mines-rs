@@ -1,49 +1,72 @@
-//! T2.1 — конфигурация новой игры (docs/engine-api.md:42-59).
+//! Конфигурация новой игры и правила баланса (parity с ai-mines-go/lua/config).
 
 /// Конфигурация новой игры.
-///
-/// Источник: docs/engine-api.md:42-59, TASKS.md T2.1.
-/// Числовые коэффициенты баланса выносятся в `BalanceConfig` (T10.2).
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewGameConfig {
-    /// Источник генерации всех уровней; seed чанка =
-    /// `seed_phrase + level_depth + chunk_x + chunk_y + generator_version`.
+    /// Источник генерации всех уровней.
     pub seed_phrase: String,
     /// Базовый размер уровня (уровень 1).
     pub base_level_size: u32,
-    /// Множитель роста размера уровня; MVP = 1.10 (REQUIREMENTS.md:63).
+    /// Множитель роста размера уровня.
     pub level_size_multiplier: f32,
     /// Верхняя граница размера уровня.
     pub max_level_size: u32,
-    /// Разрешено ли переназначать работников во время смены (T4.3).
-    pub allow_worker_reassignment_during_shift: bool,
     /// Числовые коэффициенты баланса.
     pub balance: BalanceConfig,
+    /// Правила заказов и таймингов (parity с lua/config/rules.lua).
+    pub rules: RulesConfig,
 }
 
 impl NewGameConfig {
-    /// MVP-значение `level_size_multiplier` (REQUIREMENTS.md:63).
     pub const MVP_LEVEL_SIZE_MULTIPLIER: f32 = 1.10;
 }
 
-/// Кодовый balance config для MVP.
+/// Кодовый balance config (parity с lua/config/balance.lua).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BalanceConfig {
-    pub shift_ticks: u64,
+    /// Стартовые деньги новой игры.
+    pub starting_money_cents: i64,
+    /// Базовая цена работника уровня 1 (формула: base × level²).
     pub base_worker_price_cents: i64,
-    pub base_storage_capacity: u64,
-    pub storage_capacity_step: u64,
-    pub order_lifetime_ticks: u64,
 }
 
 impl Default for BalanceConfig {
     fn default() -> Self {
         Self {
-            shift_ticks: 300,
-            base_worker_price_cents: 1000,
-            base_storage_capacity: 100,
-            storage_capacity_step: 100,
-            order_lifetime_ticks: 300,
+            starting_money_cents: 100,
+            base_worker_price_cents: 50,
+        }
+    }
+}
+
+/// Режим распределения ресурсов между активными заказами.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum OrderAllocationMode {
+    #[default]
+    Proportional,
+    PriorityBased,
+}
+
+/// Правила заказов (parity с lua/config/rules.lua).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RulesConfig {
+    pub order_allocation_mode: OrderAllocationMode,
+    pub order_arrival_interval_ticks: u64,
+    pub order_arrival_chance: f32,
+    pub order_shipment_interval_ticks: u64,
+    pub max_available_orders: u32,
+    pub order_lifetime_ticks: u64,
+}
+
+impl Default for RulesConfig {
+    fn default() -> Self {
+        Self {
+            order_allocation_mode: OrderAllocationMode::Proportional,
+            order_arrival_interval_ticks: 100,
+            order_arrival_chance: 0.5,
+            order_shipment_interval_ticks: 50,
+            max_available_orders: 3,
+            order_lifetime_ticks: 1500,
         }
     }
 }

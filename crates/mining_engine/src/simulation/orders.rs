@@ -1,85 +1,78 @@
+//! Заказы: генерация, приём, отгрузка (parity с ai-mines-go/lua/simulation/orders.lua).
+
+use std::collections::{HashMap, HashSet};
+
 use mining_shared::{
     errors::EngineError,
     ids::{OrderId, ResourceId},
+    resources::RESOURCES,
     types::{Money, Tick},
 };
 
 use crate::{
     commands::ApplyResult,
+    generation::rng::{SeedRng, hash_seed},
     simulation::storage,
-    state::{BalanceConfig, EngineState, GamePhase, OrderRequirement, OrderState, OrderStatus},
+    state::{EngineState, OrderAllocationMode, OrderRequirement, OrderState, OrderStatus},
 };
 
-pub fn ensure_available_order(state: &mut EngineState) {
-    let has_available = state
-        .orders
-        .values()
-        .any(|o| o.status == OrderStatus::Available);
-    if has_available {
-        return;
+pub fn replenish(state: &mut EngineState) {
+    while available_count(state) < state.rules_config.max_available_orders {
+        generate_order(state);
     }
-    let next = state
-        .orders
-        .keys()
-        .map(|id| id.get())
-        .max()
-        .unwrap_or(0)
-        .saturating_add(1);
-    let order_lifetime_ticks = BalanceConfig::default().order_lifetime_ticks;
-    let amount = 10 + (state.tick.get() / order_lifetime_ticks) % 25;
-    let reward = (amount as i64).saturating_mul(25);
-    let id = OrderId::new(next);
-    state.orders.insert(
-        id,
-        OrderState {
-            id,
-            requirements: vec![OrderRequirement {
-                resource_id: ResourceId::new(1),
-                amount,
-            }],
-            reward_money: Money::new(reward),
-            status: OrderStatus::Available,
-            expires_at_tick: Tick::new(state.tick.get().saturating_add(order_lifetime_ticks)),
-            priority: 0,
-        },
-    );
 }
 
-pub fn expire_orders(state: &mut EngineState) {
-    let now = state.tick.get();
+pub fn settle(state: &mut EngineState) -> usize {
+    let mut events = 0usize;
+    let tick = state.tick.get();
+    let rules = state.rules_config.clone();
+
     for order in state.orders.values_mut() {
-        if order.status == OrderStatus::Available && order.expires_at_tick.get() <= now {
+        if order.status == OrderStatus::Available && tick >= order.expires_at_tick.get() {
             order.status = OrderStatus::Expired;
+            events += 1;
         }
     }
+
+    if tick.is_multiple_of(rules.order_shipment_interval_ticks) {
+        events += ship_accepted(state);
+    }
+
+    if tick.is_multiple_of(rules.order_arrival_interval_ticks)
+        && available_count(state) < rules.max_available_orders
+    {
+        let mut rng = SeedRng::from_seed(hash_seed(
+            &state.seed_phrase,
+            &["order_arrival", &tick.to_string()],
+        ));
+        if rng.next_f32() < rules.order_arrival_chance {
+            generate_order(state);
+            events += 1;
+        }
+    }
+
+    events
 }
 
 pub fn accept_order(state: &mut EngineState, order_id: OrderId) -> ApplyResult {
-    if state.phase != GamePhase::ShiftPlanning {
-        return err(EngineError::InvalidPhase);
-    }
     let Some(order) = state.orders.get(&order_id).cloned() else {
         return err(EngineError::NotFound);
     };
     if order.status != OrderStatus::Available {
         return err(EngineError::InvalidCommand);
     }
-    if can_fulfill(state, &order.requirements) {
-        fulfill_requirements(state, &order.requirements);
-        if let Some(order) = state.orders.get_mut(&order_id) {
-            order.status = OrderStatus::Completed;
+    if can_fulfill_now(state, &order) {
+        deliver_available(state, &order.id);
+        if let Some(stored) = state.orders.get_mut(&order_id) {
+            stored.status = OrderStatus::Completed;
         }
-        state.money = Money::new(state.money.get().saturating_add(order.reward_money.get()));
-    } else if let Some(order) = state.orders.get_mut(&order_id) {
-        order.status = OrderStatus::Accepted;
+    } else if let Some(stored) = state.orders.get_mut(&order_id) {
+        stored.status = OrderStatus::Accepted;
     }
     ok()
 }
 
 pub fn decline_order(state: &mut EngineState, order_id: OrderId) -> ApplyResult {
-    if state.phase != GamePhase::ShiftPlanning {
-        return err(EngineError::InvalidPhase);
-    }
     let Some(order) = state.orders.get_mut(&order_id) else {
         return err(EngineError::NotFound);
     };
@@ -98,42 +91,217 @@ pub fn set_order_priority(
     let Some(order) = state.orders.get_mut(&order_id) else {
         return err(EngineError::NotFound);
     };
-    if order.status != OrderStatus::Accepted {
+    if !matches!(order.status, OrderStatus::Available | OrderStatus::Accepted) {
         return err(EngineError::InvalidCommand);
     }
     order.priority = priority;
     ok()
 }
 
-pub fn distribute_to_active_orders(state: &mut EngineState) {
-    let mut active: Vec<_> = state
+fn available_count(state: &EngineState) -> u32 {
+    state
+        .orders
+        .values()
+        .filter(|o| o.status == OrderStatus::Available)
+        .count() as u32
+}
+
+fn current_max_depth(state: &EngineState) -> u32 {
+    state.levels.values().map(|l| l.id.get()).max().unwrap_or(1)
+}
+
+fn base_price(resource_id: ResourceId) -> i64 {
+    RESOURCES
+        .iter()
+        .find(|r| r.id == resource_id)
+        .map(|r| r.id.get() as i64)
+        .unwrap_or(1)
+}
+
+fn order_price_per_unit(rng: &mut SeedRng, resource_id: ResourceId) -> i64 {
+    let base = base_price(resource_id);
+    let max = base.saturating_mul(3);
+    let span = (max - base + 1).max(1) as u32;
+    base + rng.next_range(span) as i64
+}
+
+fn pick_resource(rng: &mut SeedRng, depth: u32) -> Option<ResourceId> {
+    let available: Vec<_> = RESOURCES.iter().filter(|r| depth >= r.min_depth).collect();
+    if available.is_empty() {
+        return None;
+    }
+    let total: u32 = available.iter().map(|r| r.base_rarity).sum();
+    if total == 0 {
+        return Some(available[0].id);
+    }
+    let mut roll = rng.next_range(total);
+    for r in &available {
+        if roll < r.base_rarity {
+            return Some(r.id);
+        }
+        roll -= r.base_rarity;
+    }
+    Some(available.last().unwrap().id)
+}
+
+fn generate_order(state: &mut EngineState) -> OrderId {
+    let next = state
+        .orders
+        .keys()
+        .map(|id| id.get())
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1);
+    let id = OrderId::new(next);
+    let mut rng = SeedRng::from_seed(hash_seed(
+        &state.seed_phrase,
+        &["order", &id.get().to_string()],
+    ));
+    let depth = current_max_depth(state);
+    let requirement_count = 1 + rng.next_range(2) as usize;
+    let mut requirements = Vec::new();
+    let mut used = HashSet::new();
+    for _ in 0..requirement_count {
+        if let Some(resource_id) = pick_resource(&mut rng, depth)
+            && used.insert(resource_id)
+        {
+            let required_amount = 10 + rng.next_range(41) as u64;
+            requirements.push(OrderRequirement {
+                resource_id,
+                required_amount,
+                delivered_amount: 0,
+                price_per_unit: order_price_per_unit(&mut rng, resource_id),
+            });
+        }
+    }
+    if requirements.is_empty() {
+        requirements.push(OrderRequirement {
+            resource_id: ResourceId::new(1),
+            required_amount: 20,
+            delivered_amount: 0,
+            price_per_unit: order_price_per_unit(&mut rng, ResourceId::new(1)),
+        });
+    }
+    let reward_money: i64 = requirements
+        .iter()
+        .map(|r| (r.required_amount as i64).saturating_mul(r.price_per_unit))
+        .sum();
+    let lifetime = state.rules_config.order_lifetime_ticks;
+    state.orders.insert(
+        id,
+        OrderState {
+            id,
+            requirements,
+            reward_money: Money::new(reward_money),
+            status: OrderStatus::Available,
+            expires_at_tick: Tick::new(state.tick.get().saturating_add(lifetime)),
+            priority: 1,
+        },
+    );
+    id
+}
+
+fn requirements_met(order: &OrderState) -> bool {
+    order
+        .requirements
+        .iter()
+        .all(|r| r.delivered_amount >= r.required_amount)
+}
+
+fn can_fulfill_now(state: &EngineState, order: &OrderState) -> bool {
+    order.requirements.iter().all(|req| {
+        let needed = req.required_amount.saturating_sub(req.delivered_amount);
+        needed == 0 || storage::stored_amount(state, req.resource_id) >= needed
+    })
+}
+
+fn deliver_available(state: &mut EngineState, order_id: &OrderId) {
+    let Some(order) = state.orders.get(order_id).cloned() else {
+        return;
+    };
+    for req in &order.requirements {
+        let needed = req.required_amount.saturating_sub(req.delivered_amount);
+        ship(state, order_id, req.resource_id, needed);
+    }
+}
+
+fn ship(state: &mut EngineState, order_id: &OrderId, resource_id: ResourceId, amount: u64) {
+    if amount == 0 {
+        return;
+    }
+    let available = storage::stored_amount(state, resource_id);
+    let whole_amount = amount.min(available);
+    if whole_amount == 0 {
+        return;
+    }
+    if !storage::remove_from_storage(state, resource_id, whole_amount) {
+        return;
+    }
+    let Some(order) = state.orders.get_mut(order_id) else {
+        return;
+    };
+    let Some(req) = order
+        .requirements
+        .iter_mut()
+        .find(|r| r.resource_id == resource_id)
+    else {
+        return;
+    };
+    req.delivered_amount = req.delivered_amount.saturating_add(whole_amount);
+    let payment = (whole_amount as i64).saturating_mul(req.price_per_unit);
+    state.money = Money::new(state.money.get().saturating_add(payment));
+}
+
+fn ship_accepted(state: &mut EngineState) -> usize {
+    let mut accepted: Vec<OrderState> = state
         .orders
         .values()
         .filter(|o| o.status == OrderStatus::Accepted)
         .cloned()
         .collect();
-    active.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.id.cmp(&b.id)));
-    for order in active {
-        if can_fulfill(state, &order.requirements) {
-            fulfill_requirements(state, &order.requirements);
-            if let Some(stored) = state.orders.get_mut(&order.id) {
-                stored.status = OrderStatus::Completed;
+    if accepted.is_empty() {
+        return 0;
+    }
+    accepted.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.id.cmp(&b.id)));
+
+    if state.rules_config.order_allocation_mode == OrderAllocationMode::Proportional {
+        let mut needed_by_resource: HashMap<ResourceId, u64> = HashMap::new();
+        for order in &accepted {
+            for req in &order.requirements {
+                let needed = req.required_amount.saturating_sub(req.delivered_amount);
+                if needed > 0 {
+                    *needed_by_resource.entry(req.resource_id).or_default() += needed;
+                }
             }
-            state.money = Money::new(state.money.get().saturating_add(order.reward_money.get()));
+        }
+        for (resource_id, total_needed) in needed_by_resource {
+            let available_stock = storage::stored_amount(state, resource_id);
+            if available_stock == 0 || total_needed == 0 {
+                continue;
+            }
+            let share = (available_stock as f64 / total_needed as f64).min(1.0);
+            for order in &accepted {
+                for req in &order.requirements {
+                    if req.resource_id == resource_id {
+                        let remaining = req.required_amount.saturating_sub(req.delivered_amount);
+                        let alloc = ((remaining as f64) * share).floor() as u64;
+                        ship(state, &order.id, resource_id, alloc);
+                    }
+                }
+            }
         }
     }
-}
 
-fn can_fulfill(state: &EngineState, requirements: &[OrderRequirement]) -> bool {
-    requirements
-        .iter()
-        .all(|r| storage::stored_amount(state, r.resource_id) >= r.amount)
-}
-
-fn fulfill_requirements(state: &mut EngineState, requirements: &[OrderRequirement]) {
-    for req in requirements {
-        storage::remove_from_storage(state, req.resource_id, req.amount);
+    for order in &accepted {
+        deliver_available(state, &order.id);
+        if let Some(stored) = state.orders.get_mut(&order.id)
+            && requirements_met(stored)
+        {
+            stored.status = OrderStatus::Completed;
+        }
     }
+
+    accepted.len()
 }
 
 fn ok() -> ApplyResult {
@@ -142,6 +310,7 @@ fn ok() -> ApplyResult {
         error: None,
         remaining_ticks: 0,
         events: Vec::new(),
+        data: None,
     }
 }
 
@@ -151,6 +320,7 @@ fn err(error: EngineError) -> ApplyResult {
         error: Some(error),
         remaining_ticks: 0,
         events: Vec::new(),
+        data: None,
     }
 }
 
@@ -159,17 +329,18 @@ mod tests {
     use super::*;
     use std::collections::{HashMap, HashSet};
 
-    use mining_shared::{ids::StorageId, types::Tick};
+    use mining_shared::ids::StorageId;
 
-    use crate::state::StorageState;
+    use crate::state::{RulesConfig, StorageState};
 
     fn state() -> EngineState {
         EngineState {
-            seed_phrase: "test".into(),
+            seed_phrase: "orders-test".into(),
             generator_version: 1,
             tick: Tick::new(0),
-            phase: GamePhase::ShiftPlanning,
             money: Money::new(0),
+            rules_config: RulesConfig::default(),
+            highest_unlocked_worker_level: 1,
             levels: HashMap::new(),
             chunks: HashMap::new(),
             cell_index: HashMap::new(),
@@ -182,7 +353,7 @@ mod tests {
                     id: StorageId::new(1),
                     resource_id: ResourceId::new(1),
                     upgrade_level: 1,
-                    capacity: 100,
+                    capacity: u64::MAX,
                     stored_amount: 50,
                 },
             )]),
@@ -194,13 +365,10 @@ mod tests {
     }
 
     #[test]
-    fn order_generation_and_expiration() {
+    fn replenish_seeds_available_orders() {
         let mut state = state();
-        ensure_available_order(&mut state);
-        assert_eq!(state.orders.len(), 1);
-        state.tick = Tick::new(300);
-        expire_orders(&mut state);
-        assert_eq!(state.orders[&OrderId::new(1)].status, OrderStatus::Expired);
+        replenish(&mut state);
+        assert_eq!(available_count(&state), 3);
     }
 
     #[test]
@@ -210,12 +378,14 @@ mod tests {
             id: OrderId::new(7),
             requirements: vec![OrderRequirement {
                 resource_id: ResourceId::new(1),
-                amount: 20,
+                required_amount: 20,
+                delivered_amount: 0,
+                price_per_unit: 2,
             }],
-            reward_money: Money::new(500),
+            reward_money: Money::new(40),
             status: OrderStatus::Available,
             expires_at_tick: Tick::new(100),
-            priority: 0,
+            priority: 1,
         };
         state.orders.insert(order.id, order);
         assert!(accept_order(&mut state, OrderId::new(7)).ok);
@@ -224,33 +394,43 @@ mod tests {
             OrderStatus::Completed
         );
         assert_eq!(storage::stored_amount(&state, ResourceId::new(1)), 30);
-        assert_eq!(state.money, Money::new(500));
+        assert_eq!(state.money, Money::new(40));
     }
 
     #[test]
-    fn active_orders_complete_by_priority() {
+    fn decline_does_not_refill_pool() {
         let mut state = state();
-        for (id, priority) in [(1, 1), (2, 5)] {
-            state.orders.insert(
-                OrderId::new(id),
-                OrderState {
-                    id: OrderId::new(id),
-                    requirements: vec![OrderRequirement {
-                        resource_id: ResourceId::new(1),
-                        amount: 40,
-                    }],
-                    reward_money: Money::new(100),
-                    status: OrderStatus::Accepted,
-                    expires_at_tick: Tick::new(100),
-                    priority,
-                },
-            );
-        }
-        distribute_to_active_orders(&mut state);
-        assert_eq!(
-            state.orders[&OrderId::new(2)].status,
-            OrderStatus::Completed
+        replenish(&mut state);
+        let id = *state.orders.keys().next().unwrap();
+        assert!(decline_order(&mut state, id).ok);
+        assert_eq!(available_count(&state), 2);
+    }
+
+    #[test]
+    fn shipment_on_interval_pays_per_unit() {
+        let mut state = state();
+        state.tick = Tick::new(49);
+        state.orders.insert(
+            OrderId::new(1),
+            OrderState {
+                id: OrderId::new(1),
+                requirements: vec![OrderRequirement {
+                    resource_id: ResourceId::new(1),
+                    required_amount: 40,
+                    delivered_amount: 0,
+                    price_per_unit: 2,
+                }],
+                reward_money: Money::new(80),
+                status: OrderStatus::Accepted,
+                expires_at_tick: Tick::new(1000),
+                priority: 1,
+            },
         );
-        assert_eq!(state.orders[&OrderId::new(1)].status, OrderStatus::Accepted);
+        settle(&mut state);
+        assert_eq!(state.money, Money::new(0));
+        state.tick = Tick::new(50);
+        settle(&mut state);
+        assert!(state.money.get() > 0);
+        assert!(state.orders[&OrderId::new(1)].requirements[0].delivered_amount > 0);
     }
 }

@@ -70,7 +70,10 @@ pub fn compute_reachable(state: &EngineState, level_id: LevelId) -> HashSet<Cell
 /// Пересчитать и сохранить достижимость уровня `level_id` в `state`.
 pub fn refresh_reachable(state: &mut EngineState, level_id: LevelId) {
     let set = compute_reachable(state, level_id);
-    state.reachable_cells.insert(level_id, set);
+    state.reachable_cells.insert(level_id, set.clone());
+    if let Some(level) = state.levels.get_mut(&level_id) {
+        level.stairs_reachable = set.contains(&level.descent_cell);
+    }
 }
 
 #[cfg(test)]
@@ -78,7 +81,6 @@ mod tests {
     use super::*;
     use crate::GameEngine;
     use crate::engine::GameEngineImpl;
-    use mining_shared::cell::ComponentKind;
 
     fn test_config() -> crate::state::NewGameConfig {
         crate::state::NewGameConfig {
@@ -86,8 +88,8 @@ mod tests {
             base_level_size: 5,
             level_size_multiplier: 1.10,
             max_level_size: 100,
-            allow_worker_reassignment_during_shift: true,
             balance: crate::state::BalanceConfig::default(),
+            rules: crate::state::RulesConfig::default(),
         }
     }
 
@@ -135,7 +137,7 @@ mod tests {
 
         assert!(!compute_reachable(&s, lvl).contains(&stairs));
 
-        // «Разрабатываем» все rock-only Deposit-клетки коридора → Empty.
+        // «Разрабатываем» все Deposit-клетки коридора → Empty (Go-gen: rock+resource).
         for ((lid, _cc), ch) in s.chunks.iter_mut() {
             if *lid != lvl {
                 continue;
@@ -143,10 +145,7 @@ mod tests {
             for ly in 0..crate::generation::chunk::CHUNK_SIZE {
                 for lx in 0..crate::generation::chunk::CHUNK_SIZE {
                     let c = ch.cell_mut(lx, ly);
-                    if c.kind == CellKind::Deposit
-                        && c.components.len() == 1
-                        && c.components[0].kind == ComponentKind::Rock
-                    {
+                    if c.kind == CellKind::Deposit {
                         c.kind = CellKind::Empty;
                         c.components = Vec::new();
                     }

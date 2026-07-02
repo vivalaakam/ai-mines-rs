@@ -1,0 +1,13 @@
+[package]
+name = "mining_generator_go"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Faithful Rust port of ai-mines-go/lua/generation (map generator)"
+
+[dependencies]
+mining_shared = { path = "../mining_shared" }
+
+[lints]
+workspace = true

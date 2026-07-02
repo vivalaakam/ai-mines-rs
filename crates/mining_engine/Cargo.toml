@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+mining_generator_go = { path = "../mining_generator_go" }
 mining_shared = { path = "../mining_shared" }
 
 [lints]

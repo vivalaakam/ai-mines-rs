@@ -40,37 +40,48 @@ use crate::simulation::reachability::refresh_reachable;
 use crate::simulation::storage;
 use crate::state::EngineState;
 use crate::state::cell_access::{cell_by_coord, cell_by_coord_mut};
+use crate::workers::assignment::try_auto_continue;
 use crate::workers::model::{WorkerStatus, worker_speed};
 
-/// Обработать `ticks_passed` тиков добычи по всем клеткам с Working-работниками.
-///
-/// Сдвигает `state.tick` на `ticks_passed` для согласованности; граница смены
-/// (300 ticks), `remaining_ticks`, `AutosaveRequested` — T7.1/T7.3.
-pub fn run_mining_ticks(state: &mut EngineState, ticks_passed: u64) {
-    for _ in 0..ticks_passed {
-        mine_one_tick(state);
-    }
-    state.tick = mining_shared::types::Tick::new(state.tick.get().saturating_add(ticks_passed));
-}
-
-/// Один тик добычи: группировка Working-работников по target-клетке и выработка.
-fn mine_one_tick(state: &mut EngineState) {
-    // Проход 1 (иммутабельно): группы target → (worker_ids, total_speed).
-    // Включаем и BlockedByStorage — иначе они никогда не возобновятся при
-    // появлении места на складе (Available-блок ниже вернёт их в Working).
+/// Обработать один тик добычи по уровню `level_id`. Возвращает true, если была активность.
+pub fn process_tick(state: &mut EngineState, level_id: mining_shared::ids::LevelId) -> bool {
     let mut groups: HashMap<CellId, (Vec<WorkerId>, u64)> = HashMap::new();
     for w in state.workers.values() {
         if (w.state == WorkerStatus::Working || w.state == WorkerStatus::BlockedByStorage)
             && let Some(target) = w.target_cell
+            && state
+                .cell_index
+                .get(&target)
+                .is_some_and(|(lvl, _)| *lvl == level_id)
         {
             let entry = groups.entry(target).or_default();
             entry.0.push(w.id);
             entry.1 = entry.1.saturating_add(worker_speed(w.level));
         }
     }
-    // Проход 2: обработать каждую target-клетку.
+    if groups.is_empty() {
+        return false;
+    }
     for (target_id, (worker_ids, total_speed)) in groups {
         mine_cell_tick(state, target_id, &worker_ids, total_speed);
+    }
+    true
+}
+
+/// Обработать `ticks_passed` тиков добычи (legacy helper для unit-тестов).
+pub fn run_mining_ticks(state: &mut EngineState, ticks_passed: u64) {
+    for _ in 0..ticks_passed {
+        for level_id in state.levels.keys().copied().collect::<Vec<_>>() {
+            process_tick(state, level_id);
+        }
+    }
+}
+
+/// Один тик добычи: группировка Working-работников по target-клетке и выработка.
+#[allow(dead_code)]
+fn mine_one_tick(state: &mut EngineState) {
+    for level_id in state.levels.keys().copied().collect::<Vec<_>>() {
+        process_tick(state, level_id);
     }
 }
 
@@ -173,23 +184,19 @@ fn mine_cell_tick(
         }
     }
 
-    // Completion: освободить работников + placement, раскрыть reachable.
+    // Completion: освободить target, сохранить placement, auto-continue.
     if became_empty {
-        for wid in worker_ids {
-            let placement_id = state.workers.get(wid).and_then(|w| w.assigned_cell);
-            if let Some(pid) = placement_id
-                && let Some((pl, pc)) = state.cell_index.get(&pid).copied()
-                && let Some(pcell) = cell_by_coord_mut(state, pl, pc)
-            {
-                pcell.occupied_by_worker = None;
-            }
+        let worker_ids: Vec<WorkerId> = worker_ids.to_vec();
+        for wid in &worker_ids {
             if let Some(w) = state.workers.get_mut(wid) {
                 w.state = WorkerStatus::Idle;
                 w.target_cell = None;
-                w.assigned_cell = None;
             }
         }
         refresh_reachable(state, level);
+        for wid in &worker_ids {
+            try_auto_continue(state, level, *wid);
+        }
         ensure_coverage(state, level);
     }
 }
@@ -205,9 +212,9 @@ mod tests {
         types::{CellCoord, ChunkCoord, Money, Tick},
     };
 
+    use crate::RulesConfig;
     use crate::generation::chunk::{Chunk, local_of};
-    use crate::state::config::NewGameConfig;
-    use crate::state::{EngineState, GamePhase, LevelState, StorageState};
+    use crate::state::{EngineState, LevelState, StorageState};
     use crate::workers::assignment::assign_worker;
     use crate::workers::model::Worker;
 
@@ -216,7 +223,8 @@ mod tests {
             seed_phrase: "test".into(),
             generator_version: 1,
             tick: Tick::new(0),
-            phase: GamePhase::ShiftPlanning,
+            rules_config: RulesConfig::default(),
+            highest_unlocked_worker_level: 1,
             money: Money::new(0),
             levels: HashMap::new(),
             chunks: HashMap::new(),
@@ -229,17 +237,6 @@ mod tests {
             unlocked_resources: HashSet::new(),
             reachable_cells: HashMap::new(),
             scouted_cells: HashMap::new(),
-        }
-    }
-
-    fn cfg() -> NewGameConfig {
-        NewGameConfig {
-            seed_phrase: "test".into(),
-            base_level_size: 5,
-            level_size_multiplier: 1.10,
-            max_level_size: 10,
-            allow_worker_reassignment_during_shift: true,
-            balance: crate::state::BalanceConfig::default(),
         }
     }
 
@@ -280,10 +277,13 @@ mod tests {
             lvl,
             LevelState {
                 id: lvl,
+                depth: lvl.get(),
                 size: 1,
                 start_cell: CellCoord::new(0, 0),
                 descent_cell: CellCoord::new(0, 0),
                 is_current: true,
+                stairs_reachable: false,
+                next_level_id: None,
             },
         );
         for s in storages {
@@ -360,7 +360,7 @@ mod tests {
         );
         let wid = WorkerId::new(1);
         state.workers.insert(wid, Worker::new(wid, 1));
-        assert!(assign_worker(&mut state, &cfg(), wid, target).ok);
+        assert!(assign_worker(&mut state, wid, target).ok);
 
         run_mining_ticks(&mut state, 3);
 
@@ -376,6 +376,8 @@ mod tests {
         let w = state.workers.get(&wid).unwrap();
         assert_eq!(w.state, WorkerStatus::Idle);
         assert!(w.target_cell.is_none());
+        // Placement сохраняется (Go: worker стоит на клетке после выработки).
+        assert_eq!(w.assigned_cell, Some(CellId::new(0)));
         let (plx, ply) = local_of(CellCoord::new(0, 0));
         assert_eq!(
             state
@@ -384,7 +386,7 @@ mod tests {
                 .unwrap()
                 .cell(plx, ply)
                 .occupied_by_worker,
-            None
+            Some(wid)
         );
         // reachable расширен: (1,0) теперь достижима.
         assert!(
@@ -408,7 +410,7 @@ mod tests {
         for i in 1..=2u32 {
             let wid = WorkerId::new(i);
             state.workers.insert(wid, Worker::new(wid, 1));
-            assert!(assign_worker(&mut state, &cfg(), wid, target).ok);
+            assert!(assign_worker(&mut state, wid, target).ok);
         }
         run_mining_ticks(&mut state, 1);
         assert_eq!(
@@ -428,7 +430,7 @@ mod tests {
         );
         let wid = WorkerId::new(1);
         state.workers.insert(wid, Worker::new(wid, 1));
-        assign_worker(&mut state, &cfg(), wid, target);
+        assign_worker(&mut state, wid, target);
 
         run_mining_ticks(&mut state, 3);
 
@@ -457,7 +459,7 @@ mod tests {
         );
         let wid = WorkerId::new(1);
         state.workers.insert(wid, Worker::new(wid, 1));
-        assign_worker(&mut state, &cfg(), wid, target);
+        assign_worker(&mut state, wid, target);
 
         run_mining_ticks(&mut state, 2);
 
@@ -492,7 +494,7 @@ mod tests {
         );
         let wid = WorkerId::new(1);
         state.workers.insert(wid, Worker::new(wid, 1));
-        assign_worker(&mut state, &cfg(), wid, target);
+        assign_worker(&mut state, wid, target);
 
         run_mining_ticks(&mut state, 1);
 
@@ -526,7 +528,7 @@ mod tests {
         );
         let wid = WorkerId::new(1);
         state.workers.insert(wid, Worker::new(wid, 1));
-        assign_worker(&mut state, &cfg(), wid, target);
+        assign_worker(&mut state, wid, target);
 
         run_mining_ticks(&mut state, 1);
         assert_eq!(
@@ -549,6 +551,37 @@ mod tests {
     }
 
     #[test]
+    fn auto_continue_mines_adjacent_deposit() {
+        // (0,0) worker mines (1,0); (0,1) — соседний deposit → auto-continue.
+        let (mut state, lvl, first_target) = build(
+            &[CellCoord::new(0, 0)],
+            CellCoord::new(1, 0),
+            vec![rock(1)],
+            vec![],
+        );
+        {
+            let ch = state.chunks.get_mut(&(lvl, ChunkCoord::new(0, 0))).unwrap();
+            ch.cell_mut(0, 1).kind = CellKind::Deposit;
+            ch.cell_mut(0, 1).components = vec![rock(5)];
+        }
+        let second_target = state
+            .chunks
+            .get(&(lvl, ChunkCoord::new(0, 0)))
+            .unwrap()
+            .cell(0, 1)
+            .id;
+        let wid = WorkerId::new(1);
+        state.workers.insert(wid, Worker::new(wid, 1));
+        assign_worker(&mut state, wid, first_target);
+        run_mining_ticks(&mut state, 1);
+
+        let w = state.workers.get(&wid).unwrap();
+        assert_eq!(w.state, WorkerStatus::Working);
+        assert_eq!(w.target_cell, Some(second_target));
+        assert_eq!(w.assigned_cell, Some(CellId::new(0)));
+    }
+
+    #[test]
     fn proportional_mining_by_ratio() {
         // Порода 60% + Stone 40%, total_speed=16 (один tick с большим speed).
         // Используем 1 работника L5 (speed=16) → проверим пропорцию через
@@ -559,24 +592,22 @@ mod tests {
             vec![rock_with(100, 0.6), resource(1, 100, 0.4)],
             vec![storage(1, 1, 1000, 0)],
         );
-        // L5 → speed = 2^4 = 16. ratio 0.6/0.4 → rock 9.6→10, stone 6.4→6.
+        // L5 → speed = 5. ratio 0.6/0.4 → rock round(3)=3, stone round(2)=2.
         let wid = WorkerId::new(1);
         state.workers.insert(wid, Worker::new(wid, 5));
-        assign_worker(&mut state, &cfg(), wid, target);
+        assign_worker(&mut state, wid, target);
 
         run_mining_ticks(&mut state, 1);
         let comps = cell_comps(&state, _lvl, CellCoord::new(1, 0));
-        // rock remaining = 100 - round(16*0.6) = 100 - 10 = 90
-        assert_eq!(comps[0].remaining_amount, 90);
-        // stone remaining = 100 - round(16*0.4) = 100 - 6 = 94
-        assert_eq!(comps[1].remaining_amount, 94);
+        assert_eq!(comps[0].remaining_amount, 97);
+        assert_eq!(comps[1].remaining_amount, 98);
         assert_eq!(
             state
                 .storages
                 .get(&StorageId::new(1))
                 .unwrap()
                 .stored_amount,
-            6
+            2
         );
     }
 

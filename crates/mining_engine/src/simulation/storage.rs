@@ -5,7 +5,7 @@ use mining_shared::{
 
 use crate::{
     commands::ApplyResult,
-    state::{BalanceConfig, EngineState, GamePhase, StorageState},
+    state::{EngineState, StorageState},
 };
 
 pub fn total_capacity(state: &EngineState, resource_id: ResourceId) -> u64 {
@@ -79,9 +79,6 @@ pub fn remove_from_storage(
 }
 
 pub fn buy_storage(state: &mut EngineState, resource_id: ResourceId) -> ApplyResult {
-    if state.phase != GamePhase::ShiftPlanning {
-        return err(EngineError::InvalidPhase);
-    }
     let next = state
         .storages
         .keys()
@@ -96,7 +93,7 @@ pub fn buy_storage(state: &mut EngineState, resource_id: ResourceId) -> ApplyRes
             id,
             resource_id,
             upgrade_level: 1,
-            capacity: BalanceConfig::default().base_storage_capacity,
+            capacity: 100,
             stored_amount: 0,
         },
     );
@@ -104,16 +101,11 @@ pub fn buy_storage(state: &mut EngineState, resource_id: ResourceId) -> ApplyRes
 }
 
 pub fn upgrade_storage(state: &mut EngineState, storage_id: StorageId) -> ApplyResult {
-    if state.phase != GamePhase::ShiftPlanning {
-        return err(EngineError::InvalidPhase);
-    }
     let Some(storage) = state.storages.get_mut(&storage_id) else {
         return err(EngineError::NotFound);
     };
     storage.upgrade_level = storage.upgrade_level.saturating_add(1);
-    storage.capacity = storage
-        .capacity
-        .saturating_add(BalanceConfig::default().storage_capacity_step);
+    storage.capacity = storage.capacity.saturating_add(100);
     ok()
 }
 
@@ -123,6 +115,7 @@ fn ok() -> ApplyResult {
         error: None,
         remaining_ticks: 0,
         events: Vec::new(),
+        data: None,
     }
 }
 
@@ -132,6 +125,7 @@ fn err(error: EngineError) -> ApplyResult {
         error: Some(error),
         remaining_ticks: 0,
         events: Vec::new(),
+        data: None,
     }
 }
 
@@ -142,12 +136,15 @@ mod tests {
 
     use mining_shared::types::{Money, Tick};
 
+    use crate::state::RulesConfig;
+
     fn state() -> EngineState {
         EngineState {
             seed_phrase: "test".into(),
             generator_version: 1,
             tick: Tick::new(0),
-            phase: GamePhase::ShiftPlanning,
+            rules_config: RulesConfig::default(),
+            highest_unlocked_worker_level: 1,
             money: Money::new(0),
             levels: HashMap::new(),
             chunks: HashMap::new(),

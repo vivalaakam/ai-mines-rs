@@ -3,6 +3,16 @@
 //! Фундамент для генерации чанков (T3.3): одинаковый seed + generator_version
 //! должны давать идентичный поток чисел.
 
+/// Сводит произвольные части в детерминированный 64-битный seed.
+pub fn hash_seed(seed_phrase: &str, parts: &[&str]) -> u64 {
+    let mut key = seed_phrase.to_string();
+    for part in parts {
+        key.push('|');
+        key.push_str(part);
+    }
+    fnv1a_64(&key)
+}
+
 /// FNV-1a 64-бит: хэширует строку в `u64`.
 ///
 /// `offset_basis = 0xcbf29ce484222325`, `prime = 0x100000001b3`, обход байт

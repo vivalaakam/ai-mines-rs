@@ -3403,6 +3403,14 @@ dependencies = [
 name = "mining_engine"
 version = "0.1.0"
 dependencies = [
+ "mining_generator_go",
+ "mining_shared",
+]
+
+[[package]]
+name = "mining_generator_go"
+version = "0.1.0"
+dependencies = [
  "mining_shared",
 ]
 

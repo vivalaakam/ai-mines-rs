@@ -19,12 +19,12 @@
 use std::collections::BTreeSet;
 
 use mining_shared::{
-    ids::{CellId, LevelId},
+    ids::LevelId,
     types::{CellCoord, ChunkCoord},
 };
 
-use crate::generation::chunk::{CHUNK_SIZE, chunk_of};
-use crate::generation::generator::generate_chunk;
+use crate::generation::chunk::chunk_of;
+use crate::generation::go_adapter::ensure_go_chunk;
 use crate::state::EngineState;
 
 /// Защита от бесконечного цикла покрытия (ponytail: MVP сходится за 1-2).
@@ -51,23 +51,7 @@ pub fn ensure_chunks_for_coords(
     }
     let mut created = 0;
     for cc in to_gen {
-        let start_id = CellId::new(state.next_cell_id);
-        let chunk = generate_chunk(
-            &state.seed_phrase,
-            level_id,
-            cc,
-            state.generator_version,
-            start_id,
-        );
-        // Заполнение cell_index для всех 1024 клеток чанка.
-        for ly in 0..CHUNK_SIZE {
-            for lx in 0..CHUNK_SIZE {
-                let cell = chunk.cell(lx, ly);
-                state.cell_index.insert(cell.id, (level_id, cell.coord));
-            }
-        }
-        state.chunks.insert((level_id, cc), chunk);
-        state.next_cell_id = state.next_cell_id.saturating_add(1024);
+        ensure_go_chunk(state, level_id, cc);
         created += 1;
     }
     created
@@ -110,14 +94,15 @@ mod tests {
         types::{CellCoord, ChunkCoord, Money, Tick},
     };
 
-    use crate::state::{EngineState, GamePhase, LevelState};
+    use crate::state::{EngineState, LevelState, RulesConfig};
 
     fn empty_state() -> EngineState {
         EngineState {
             seed_phrase: "test".into(),
             generator_version: 1,
             tick: Tick::new(0),
-            phase: GamePhase::default(),
+            rules_config: RulesConfig::default(),
+            highest_unlocked_worker_level: 1,
             money: Money::new(0),
             levels: HashMap::new(),
             chunks: HashMap::new(),
@@ -141,10 +126,13 @@ mod tests {
             lvl,
             LevelState {
                 id: lvl,
+                depth: lvl.get(),
                 size: 1,
                 start_cell: CellCoord::new(0, 0),
                 descent_cell: CellCoord::new(0, 0),
                 is_current: true,
+                stairs_reachable: false,
+                next_level_id: None,
             },
         );
 
@@ -169,16 +157,8 @@ mod tests {
         let mut state = empty_state();
         let lvl = LevelId::new(1);
 
-        // Предсгенерируем чанк (0,0) напрямую.
-        let chunk = generate_chunk("test", lvl, ChunkCoord::new(0, 0), 1, CellId::new(0));
-        for ly in 0..CHUNK_SIZE {
-            for lx in 0..CHUNK_SIZE {
-                let cell = chunk.cell(lx, ly);
-                state.cell_index.insert(cell.id, (lvl, cell.coord));
-            }
-        }
-        state.chunks.insert((lvl, ChunkCoord::new(0, 0)), chunk);
-        state.next_cell_id = 1024;
+        // Предсгенерируем чанк (0,0) через Go-reference генератор.
+        crate::generation::go_adapter::ensure_go_chunk(&mut state, lvl, ChunkCoord::new(0, 0));
 
         // Клетка у края чанка (0,0): глобальная (31, 16) = cell_coord((0,0),31,16).
         let edge = crate::generation::chunk::cell_coord(ChunkCoord::new(0, 0), 31, 16);
@@ -195,10 +175,13 @@ mod tests {
             lvl,
             LevelState {
                 id: lvl,
+                depth: lvl.get(),
                 size: 1,
                 start_cell: edge,
                 descent_cell: CellCoord::new(0, 0),
                 is_current: true,
+                stairs_reachable: false,
+                next_level_id: None,
             },
         );
 
