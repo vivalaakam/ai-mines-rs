@@ -5,15 +5,22 @@
 
 pub mod commands;
 pub mod engine;
+pub mod generation;
 pub mod queries;
+pub mod read;
+pub mod simulation;
 pub mod state;
+pub mod workers;
 
-pub use commands::{ApplyResult, EngineCommand, EngineEvent, ShiftCompletedReason};
+pub use commands::{ApplyData, ApplyResult, EngineCommand, EngineEvent};
 pub use engine::GameEngineImpl;
 pub use queries::{
     CellInfo, EngineQuery, LevelOverview, OrderView, ReadResult, StorageView, WorkerView,
 };
-pub use state::{EngineState, GamePhase, NewGameConfig};
+pub use read::{
+    GameTimeView, LevelView, PlayerSummary, ResourcesSnapshot, Viewport, WorkersSnapshot,
+};
+pub use state::{EngineState, NewGameConfig, RulesConfig};
 
 /// Публичный контракт engine (docs/engine-api.md:13-18).
 ///

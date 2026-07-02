@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/mining_shared",
+    "crates/mining_generator_go",
     "crates/mining_engine",
     "crates/mining_persistence_sqlite",
     "crates/mining_bevy_app",

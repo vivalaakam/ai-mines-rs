@@ -44,4 +44,8 @@ pub enum EngineError {
     /// Внутреннее недопустимое/несогласованное состояние engine.
     #[error("invalid engine state")]
     InvalidState,
+
+    /// Зона спуска ещё недостижима (`create_next_level`).
+    #[error("stairs area is not reachable")]
+    StairsNotReachable,
 }

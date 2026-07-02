@@ -1,27 +1,21 @@
 //! T2.2 — команды engine и результат их применения.
-//!
-//! Источник: docs/engine-api.md:63-127. 15 вариантов `EngineCommand`,
-//! `ApplyResult`, `EngineEvent`, `ShiftCompletedReason`.
 
 use mining_shared::{
     errors::EngineError,
-    ids::{CellId, OrderId, ResourceId, StorageId, WorkerId},
+    ids::{CellId, LevelId, OrderId, ResourceId, StorageId, WorkerId},
 };
 
-/// Команда, подаваемая в `GameEngine::apply` (docs/engine-api.md:69-85).
-///
-/// 15 вариантов. Фазовые ограничения проверяются в `apply`:
-/// management-команды разрешены только в `ShiftPlanning`; помеченные
-/// `depends` (`DevelopCell`/`AssignWorker`/`UnassignWorker`) управляются
-/// конфигом `allow_worker_reassignment_during_shift`.
+/// Optional structured payload (Go apply `data` field).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplyData {
+    LevelCreated { level_id: LevelId, depth: u32 },
+}
+
+/// Команда, подаваемая в `GameEngine::apply`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EngineCommand {
-    /// Продвинуть время на `ticks_passed` тиков (до конца смены включительно).
+    /// Продвинуть время на `ticks_passed` тиков.
     Tick { ticks_passed: u64 },
-    /// Ускорить до конца текущей смены.
-    FastForwardToShiftEnd,
-    /// Начать следующую смену (только из `ShiftPlanning`).
-    StartNextShift,
     /// Начать разработку закрытой клетки назначенными работниками.
     DevelopCell { cell_id: CellId },
     /// Назначить свободного работника на клетку.
@@ -31,9 +25,17 @@ pub enum EngineCommand {
     },
     /// Снять работника без штрафа; прогресс сохраняется.
     UnassignWorker { worker_id: WorkerId },
+    /// Остановить работника (Go `stop_worker`): снять с клетки.
+    StopWorker { worker_id: WorkerId },
+    /// Явное назначение target + position (Go `assign_worker_to_target_cell`).
+    AssignWorkerToTargetCell {
+        worker_id: WorkerId,
+        target_cell_id: CellId,
+        position_cell_id: CellId,
+    },
     /// Купить работника (уровень по правилу unlock).
     BuyWorker,
-    /// Объединить 2 свободных работников одного уровня в 1 следующего.
+    /// Объединить 2 работников одного уровня в 1 следующего.
     MergeWorkers { a: WorkerId, b: WorkerId },
     /// Создать новый склад для ресурса.
     BuyStorage { resource_id: ResourceId },
@@ -45,35 +47,39 @@ pub enum EngineCommand {
     DeclineOrder { order_id: OrderId },
     /// Установить приоритет заказа.
     SetOrderPriority { order_id: OrderId, priority: u32 },
-    /// Ручное сохранение; engine возвращает результат, внешний слой зовёт persistence.
+    /// Ручное сохранение; внешний слой зовёт persistence adapter.
     Save,
-    /// Спуск на следующий уровень (после расчистки зоны спуска 3×3).
+    /// Спуск на следующий уровень: создать (если нужно) и переключить current.
     DescendToLevel,
+    /// Создать следующий уровень без переключения (Go `create_next_level`).
+    CreateNextLevel { from_level_id: LevelId },
+    /// Drag-drop: остановить при необходимости и назначить на deposit.
+    AssignWorkerToDeposit {
+        worker_id: WorkerId,
+        level_id: LevelId,
+        target_cell_id: CellId,
+    },
+    /// Переместить работника на проходимую клетку и искать соседнюю добычу.
+    PlaceWorker {
+        worker_id: WorkerId,
+        level_id: LevelId,
+        cell_id: CellId,
+    },
 }
 
-/// Результат `GameEngine::apply` (docs/engine-api.md:110-117).
-///
-/// `remaining_ticks` — неиспользованные тики для `Tick` через границу смены
-/// (для прочих команд = 0).
+/// Результат `GameEngine::apply`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplyResult {
     pub ok: bool,
     pub error: Option<EngineError>,
     pub remaining_ticks: u64,
     pub events: Vec<EngineEvent>,
+    pub data: Option<ApplyData>,
 }
 
-/// Событие, сгенерированное командой (docs/engine-api.md:134-144).
+/// Событие, сгенерированное командой.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EngineEvent {
-    /// Смена завершена; внешний application layer должен сохранить состояние
-    /// через persistence adapter (SYSTEM.md §14).
-    AutosaveRequested { reason: ShiftCompletedReason },
-}
-
-/// Причина запроса автосейва (docs/engine-api.md:142-144).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ShiftCompletedReason {
-    /// Смена завершена — триггер автосейва.
-    ShiftCompleted,
+    /// Запрос автосейва (Save или периодический таймер в UI-слое).
+    AutosaveRequested,
 }

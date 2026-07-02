@@ -7,3 +7,9 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+bevy = "0.19.0"
+mining_engine = { version = "0.1.0", path = "../mining_engine" }
+mining_persistence_sqlite = { version = "0.1.0", path = "../mining_persistence_sqlite" }
+mining_shared = { version = "0.1.0", path = "../mining_shared" }
