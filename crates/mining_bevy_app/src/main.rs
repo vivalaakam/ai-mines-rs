@@ -18,7 +18,27 @@ use mining_shared::{
     types::CellCoord,
 };
 
-const TILE_SIZE: f32 = 16.0;
+const TILE_SIZE: f32 = 24.0;
+const SIDEBAR_WIDTH: f32 = 300.0;
+/// Go `render.MapWidth` at reference resolution (1280 - sidebar).
+const REF_MAP_WIDTH: f32 = 980.0;
+
+fn map_area_width(window: &Window) -> f32 {
+    (window.width() - SIDEBAR_WIDTH).max(REF_MAP_WIDTH * 0.5)
+}
+
+/// Pixel size of one cell on screen — scales with map column width like Go's canvas scale.
+fn effective_tile_size(window: &Window) -> f32 {
+    map_area_width(window) / (REF_MAP_WIDTH / TILE_SIZE)
+}
+
+fn cell_world_pos(coord: CellCoord, tile: f32) -> Vec3 {
+    Vec3::new(
+        coord.x() as f32 * tile + tile * 0.5,
+        -(coord.y() as f32 * tile + tile * 0.5),
+        0.0,
+    )
+}
 
 #[derive(Resource)]
 pub struct EngineResource {
@@ -121,7 +141,7 @@ struct MapWorker {
 }
 
 #[derive(Component)]
-struct HudRoot;
+struct HudText;
 
 #[derive(Component, Clone, Copy)]
 enum UiAction {
@@ -143,7 +163,7 @@ impl Plugin for MiningAppPlugin {
             .init_resource::<WorkerDrag>()
             .init_resource::<MapEntities>()
             .add_message::<EngineCommandEvent>()
-            .add_systems(Startup, (setup_camera, spawn_hud, spawn_ui_actions))
+            .add_systems(Startup, (setup_camera, spawn_hud, spawn_ui_actions, center_camera_on_start))
             .add_systems(
                 Update,
                 (
@@ -178,16 +198,55 @@ fn setup_camera(mut commands: Commands) {
 }
 
 fn spawn_hud(mut commands: Commands) {
-    commands.spawn((
-        HudRoot,
-        Text2d::new("loading…"),
-        TextFont {
-            font_size: FontSize::Px(14.0),
-            ..default()
-        },
-        TextColor(Color::srgb(0.92, 0.92, 0.95)),
-        Transform::from_xyz(-380.0, 320.0, 10.0),
-    ));
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Px(SIDEBAR_WIDTH),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(Val::Px(12.0)),
+                row_gap: Val::Px(6.0),
+                overflow: Overflow::scroll_y(),
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.086, 0.086, 0.102)),
+        ))
+        .with_children(|sidebar| {
+            sidebar.spawn((
+                Text::new("loading…"),
+                TextFont {
+                    font_size: FontSize::Px(15.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.92, 0.92, 0.95)),
+                HudText,
+            ));
+        });
+}
+
+fn center_camera_on_start(
+    mut camera: ResMut<MapCamera>,
+    engine: Res<EngineResource>,
+    window: Query<&Window, With<PrimaryWindow>>,
+) {
+    let Ok(window) = window.single() else {
+        return;
+    };
+    let tile = effective_tile_size(window);
+    let map_w = map_area_width(window);
+    let level_id = engine.current_level();
+    let state = engine.export_state();
+    let Some(level) = state.levels.get(&level_id) else {
+        return;
+    };
+    let start = level.start_cell;
+    camera.x = start.x() as f32 * tile - map_w * 0.5 + tile * 0.5;
+    camera.y = start.y() as f32 * tile - window.height() * 0.5 + tile * 0.5;
+    camera.x = camera.x.max(0.0);
+    camera.y = camera.y.max(0.0);
 }
 
 fn spawn_ui_actions(mut commands: Commands) {
@@ -197,22 +256,16 @@ fn spawn_ui_actions(mut commands: Commands) {
 }
 
 fn viewport_for_window(camera: &MapCamera, window: &Window) -> Viewport {
-    let w = ((window.width() / TILE_SIZE).ceil() as u32).clamp(20, 64);
-    let h = ((window.height() / TILE_SIZE).ceil() as u32).clamp(15, 48);
+    let tile = effective_tile_size(window);
+    let map_w = map_area_width(window);
+    let w = ((map_w / tile).ceil() as u32).clamp(20, 80);
+    let h = ((window.height() / tile).ceil() as u32).clamp(15, 60);
     Viewport {
-        x: (camera.x / TILE_SIZE).floor() as i32,
-        y: (camera.y / TILE_SIZE).floor() as i32,
+        x: (camera.x / tile).floor() as i32,
+        y: (camera.y / tile).floor() as i32,
         width: w,
         height: h,
     }
-}
-
-fn cell_world_pos(coord: CellCoord) -> Vec3 {
-    Vec3::new(
-        coord.x() as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-        coord.y() as f32 * TILE_SIZE + TILE_SIZE * 0.5,
-        0.0,
-    )
 }
 
 fn cell_color(
@@ -267,6 +320,9 @@ fn sync_level_view(
         return;
     };
 
+    let tile = effective_tile_size(window);
+    let sprite_size = tile - 1.0;
+
     for entity in map.cells.drain().map(|(_, e)| e) {
         commands.entity(entity).despawn();
     }
@@ -280,10 +336,10 @@ fn sync_level_view(
             .spawn((
                 Sprite {
                     color,
-                    custom_size: Some(Vec2::splat(TILE_SIZE - 1.0)),
+                    custom_size: Some(Vec2::splat(sprite_size)),
                     ..default()
                 },
-                Transform::from_translation(cell_world_pos(cell.coord)),
+                Transform::from_translation(cell_world_pos(cell.coord, tile)),
                 MapCell {
                     coord: cell.coord,
                     cell_id: cell.id,
@@ -311,10 +367,10 @@ fn sync_level_view(
             .spawn((
                 Sprite {
                     color,
-                    custom_size: Some(Vec2::splat(TILE_SIZE * 0.55)),
+                    custom_size: Some(Vec2::splat(sprite_size * 0.55)),
                     ..default()
                 },
-                Transform::from_translation(cell_world_pos(pos).with_z(1.0)),
+                Transform::from_translation(cell_world_pos(pos, tile).with_z(1.0)),
                 MapWorker {
                     worker_id: worker.id,
                 },
@@ -335,7 +391,8 @@ fn camera_controls(
     let Ok(window) = window.single() else {
         return;
     };
-    let speed = 240.0;
+    let map_w = map_area_width(window);
+    let speed = 360.0;
     if let Some(keyboard) = keyboard {
         let dt = 1.0 / 60.0;
         if keyboard.pressed(KeyCode::ArrowLeft) || keyboard.pressed(KeyCode::KeyA) {
@@ -385,18 +442,19 @@ fn camera_controls(
     clamp_camera(&mut camera, window);
     if let Ok(mut transform) = cam.single_mut() {
         transform.translation = Vec3::new(
-            camera.x + window.width() * 0.5,
-            camera.y + window.height() * 0.5,
+            camera.x + map_w * 0.5,
+            -(camera.y + window.height() * 0.5),
             0.0,
         );
     }
 }
 
 fn clamp_camera(camera: &mut MapCamera, window: &Window) {
+    let map_w = map_area_width(window);
     camera.x = camera.x.max(0.0);
     camera.y = camera.y.max(0.0);
-    let max_x = 256.0 * TILE_SIZE - window.width();
-    let max_y = 256.0 * TILE_SIZE - window.height();
+    let max_x = 256.0 * effective_tile_size(window) - map_w;
+    let max_y = 256.0 * effective_tile_size(window) - window.height();
     if max_x > 0.0 {
         camera.x = camera.x.min(max_x);
     }
@@ -422,10 +480,14 @@ fn map_pointer_input(
     let Some(cursor) = window.cursor_position() else {
         return;
     };
-    let world = Vec2::new(camera.x + cursor.x, camera.y + (window.height() - cursor.y));
+    if cursor.x >= window.width() - SIDEBAR_WIDTH {
+        return;
+    }
+    let tile = effective_tile_size(window);
+    let world = Vec2::new(camera.x + cursor.x, camera.y + cursor.y);
     let cell = CellCoord::new(
-        (world.x / TILE_SIZE).floor() as i32,
-        (world.y / TILE_SIZE).floor() as i32,
+        (world.x / tile).floor() as i32,
+        (world.y / tile).floor() as i32,
     );
     let level_id = engine.current_level();
     let viewport = viewport_for_window(&camera, window);
@@ -538,7 +600,7 @@ fn tick_loop(
     handle_engine_events(&engine, &save_path, &result.events);
 }
 
-fn refresh_hud(engine: Res<EngineResource>, mut hud: Query<&mut Text2d, With<HudRoot>>) {
+fn refresh_hud(engine: Res<EngineResource>, mut hud: Query<&mut Text, With<HudText>>) {
     let ReadResult::PlayerSummary(summary) = engine.engine.read(EngineQuery::GetPlayerSummary)
     else {
         return;
@@ -551,6 +613,9 @@ fn refresh_hud(engine: Res<EngineResource>, mut hud: Query<&mut Text2d, With<Hud
     let ReadResult::ActiveOrders(active) = engine.engine.read(EngineQuery::GetActiveOrders) else {
         return;
     };
+    let ReadResult::Resources(resources) = engine.engine.read(EngineQuery::GetResources) else {
+        return;
+    };
     let level_id = engine.current_level();
     let ReadResult::LevelOverview(level) = engine
         .engine
@@ -558,18 +623,48 @@ fn refresh_hud(engine: Res<EngineResource>, mut hud: Query<&mut Text2d, With<Hud
     else {
         return;
     };
-    for mut text in &mut hud {
-        **text = format!(
-            "tick:{}  money:{}  L{} depth:{}  workers:{}  orders:{}/{}  stairs:{}  [B]buy [P]save [R-drag]pan LMB:worker→deposit",
+
+    let mut lines = vec![
+        format!(
+            "tick {}  money {}",
             summary.tick.get(),
-            summary.money.get(),
+            summary.money.get()
+        ),
+        format!(
+            "level {} depth {}  workers {}",
             level_id.get(),
             level.depth,
-            summary.worker_count,
+            summary.worker_count
+        ),
+        format!(
+            "orders active {} / available {}",
             active.orders.len(),
-            available.orders.len(),
-            if level.stairs_reachable { "ok" } else { "no" },
-        );
+            available.orders.len()
+        ),
+        format!(
+            "stairs {}",
+            if level.stairs_reachable { "reachable" } else { "blocked" }
+        ),
+        String::new(),
+        "Resources:".to_string(),
+    ];
+    let mut any_resource = false;
+    for resource in &resources.resources {
+        if resource.total_stored == 0 {
+            continue;
+        }
+        any_resource = true;
+        lines.push(format!("  {}: {}", resource.name, resource.total_stored));
+    }
+    if !any_resource {
+        lines.push("  (none mined yet)".to_string());
+    }
+    lines.push(String::new());
+    lines.push("[B] buy worker  [P] save".to_string());
+    lines.push("R-drag pan  LMB worker→deposit".to_string());
+
+    for mut text in &mut hud {
+        **text = lines.join("\n");
     }
 }
 
