@@ -284,3 +284,56 @@ fn default_cell_info() -> CellInfo {
         work_target: 0,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{HashMap, HashSet};
+
+    use mining_shared::{errors::EngineError, ids::ResourceId, types::Tick};
+
+    use crate::state::{EngineState, GamePhase, NewGameConfig};
+
+    fn cfg() -> NewGameConfig {
+        NewGameConfig {
+            seed_phrase: "test".into(),
+            base_level_size: 5,
+            level_size_multiplier: 1.10,
+            max_level_size: 10,
+            allow_worker_reassignment_during_shift: true,
+        }
+    }
+
+    /// Минимальный engine в фазе ShiftPlanning (без сгенерированных уровней).
+    fn engine_in_planning() -> GameEngineImpl {
+        let state = EngineState {
+            seed_phrase: "test".into(),
+            generator_version: 1,
+            tick: Tick::new(0),
+            phase: GamePhase::ShiftPlanning,
+            money: Money::new(0),
+            levels: HashMap::new(),
+            chunks: HashMap::new(),
+            cell_index: HashMap::new(),
+            next_cell_id: 0,
+            workers: HashMap::new(),
+            next_worker_id: 0,
+            storages: HashMap::new(),
+            orders: HashMap::new(),
+            unlocked_resources: HashSet::from([ResourceId::new(1)]),
+            reachable_cells: HashMap::new(),
+            scouted_cells: HashMap::new(),
+        };
+        GameEngineImpl::from_state(state, cfg())
+    }
+
+    #[test]
+    fn tick_rejected_in_shift_planning() {
+        // Tick разрешён только в ShiftRunning; в ShiftPlanning → InvalidPhase.
+        let mut engine = engine_in_planning();
+        let r = engine.apply(EngineCommand::Tick { ticks_passed: 1 });
+        assert!(!r.ok);
+        assert_eq!(r.error, Some(EngineError::InvalidPhase));
+        assert_eq!(r.remaining_ticks, 0);
+    }
+}

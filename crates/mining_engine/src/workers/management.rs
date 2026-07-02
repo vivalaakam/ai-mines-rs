@@ -16,7 +16,10 @@ const BASE_WORKER_PRICE_CENTS: i64 = 1000; // $10
 /// Ponytail: монотонно растёт, 2^(level-1) * base (согласовано со speed).
 fn worker_price(buy_level: u32) -> i64 {
     let shift = buy_level.saturating_sub(1).min(63);
-    BASE_WORKER_PRICE_CENTS << shift
+    // ponytail: saturating против overflow при аномальном buy_level; формула — BalanceConfig T10.2
+    BASE_WORKER_PRICE_CENTS
+        .checked_shl(shift)
+        .unwrap_or(i64::MAX)
 }
 
 /// Купить работника за деньги. Уровень = `max(1, highestUnlocked - 2)`,

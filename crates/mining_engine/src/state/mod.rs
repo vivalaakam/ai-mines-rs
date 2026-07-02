@@ -15,6 +15,7 @@
 //! При их вводе соответствующие stub'ы здесь удаляются, а поля `EngineState`
 //! переключаются на полные типы.
 
+pub mod cell_access;
 pub mod config;
 
 pub use config::NewGameConfig;

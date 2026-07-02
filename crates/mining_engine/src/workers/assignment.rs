@@ -20,12 +20,12 @@
 use mining_shared::{
     cell::CellKind,
     errors::EngineError,
-    ids::{CellId, LevelId, WorkerId},
+    ids::{CellId, WorkerId},
     types::CellCoord,
 };
 
 use crate::commands::ApplyResult;
-use crate::generation::chunk::{chunk_of, local_of};
+use crate::state::cell_access::{cell_by_coord, cell_by_coord_mut};
 use crate::state::{EngineState, GamePhase, NewGameConfig};
 use crate::workers::model::WorkerStatus;
 
@@ -167,32 +167,6 @@ pub fn unassign_worker(
     ok()
 }
 
-/// Клетка по координате на уровне (через чанк), иммутабельно.
-fn cell_by_coord(
-    state: &EngineState,
-    level: LevelId,
-    coord: CellCoord,
-) -> Option<&crate::state::CellState> {
-    let (lx, ly) = local_of(coord);
-    state
-        .chunks
-        .get(&(level, chunk_of(coord)))
-        .map(|ch| ch.cell(lx, ly))
-}
-
-/// Клетка по координате на уровне, мутабельно.
-fn cell_by_coord_mut(
-    state: &mut EngineState,
-    level: LevelId,
-    coord: CellCoord,
-) -> Option<&mut crate::state::CellState> {
-    let (lx, ly) = local_of(coord);
-    state
-        .chunks
-        .get_mut(&(level, chunk_of(coord)))
-        .map(|ch| ch.cell_mut(lx, ly))
-}
-
 fn ok() -> ApplyResult {
     ApplyResult {
         ok: true,
@@ -221,7 +195,7 @@ mod tests {
         types::{CellCoord, ChunkCoord, Money, Tick},
     };
 
-    use crate::generation::chunk::Chunk;
+    use crate::generation::chunk::{Chunk, local_of};
     use crate::state::{EngineState, GamePhase, LevelState};
     use crate::workers::model::Worker;
 

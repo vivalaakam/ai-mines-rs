@@ -32,14 +32,13 @@ use std::collections::HashMap;
 
 use mining_shared::{
     cell::{CellKind, ComponentKind},
-    ids::{CellId, LevelId, ResourceId, WorkerId},
-    types::CellCoord,
+    ids::{CellId, ResourceId, WorkerId},
 };
 
-use crate::generation::chunk::{chunk_of, local_of};
 use crate::generation::lazy::ensure_coverage;
 use crate::simulation::reachability::refresh_reachable;
 use crate::state::EngineState;
+use crate::state::cell_access::{cell_by_coord, cell_by_coord_mut};
 use crate::workers::model::{WorkerStatus, worker_speed};
 
 /// Обработать `ticks_passed` тиков добычи по всем клеткам с Working-работниками.
@@ -221,30 +220,6 @@ fn add_to_storage(state: &mut EngineState, rid: ResourceId, mut amount: u64) {
     }
 }
 
-fn cell_by_coord(
-    state: &EngineState,
-    level: LevelId,
-    coord: CellCoord,
-) -> Option<&crate::state::CellState> {
-    let (lx, ly) = local_of(coord);
-    state
-        .chunks
-        .get(&(level, chunk_of(coord)))
-        .map(|ch| ch.cell(lx, ly))
-}
-
-fn cell_by_coord_mut(
-    state: &mut EngineState,
-    level: LevelId,
-    coord: CellCoord,
-) -> Option<&mut crate::state::CellState> {
-    let (lx, ly) = local_of(coord);
-    state
-        .chunks
-        .get_mut(&(level, chunk_of(coord)))
-        .map(|ch| ch.cell_mut(lx, ly))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,7 +231,7 @@ mod tests {
         types::{CellCoord, ChunkCoord, Money, Tick},
     };
 
-    use crate::generation::chunk::Chunk;
+    use crate::generation::chunk::{Chunk, local_of};
     use crate::state::config::NewGameConfig;
     use crate::state::{EngineState, GamePhase, LevelState, StorageState};
     use crate::workers::assignment::assign_worker;
@@ -497,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn storage_full_blocks_resource_and_idles_worker() {
+    fn storage_full_blocks_resource_and_blocks_worker() {
         // Только ресурс, склад полон → ресурсов нет в available → BlockedByStorage.
         let (mut state, _lvl, target) = build(
             &[CellCoord::new(0, 0)],
@@ -520,6 +495,42 @@ mod tests {
             cell_comps(&state, _lvl, CellCoord::new(1, 0))[0].remaining_amount,
             5
         );
+        assert_eq!(
+            state
+                .storages
+                .get(&StorageId::new(1))
+                .unwrap()
+                .stored_amount,
+            2
+        );
+    }
+
+    #[test]
+    fn mixed_rock_resource_with_full_storage_miners_rock_only() {
+        // Deposit с породой + ресурсом, склад ресурса полон (free_capacity=0).
+        // Порода всегда доступна → worker остаётся Working, рок mined, ресурс нет.
+        let (mut state, _lvl, target) = build(
+            &[CellCoord::new(0, 0)],
+            CellCoord::new(1, 0),
+            vec![rock(10), resource(1, 10, 1.0)],
+            vec![storage(1, 1, 2, 2)], // cap=2, stored=2 → full
+        );
+        let wid = WorkerId::new(1);
+        state.workers.insert(wid, Worker::new(wid, 1));
+        assign_worker(&mut state, &cfg(), wid, target);
+
+        run_mining_ticks(&mut state, 1);
+
+        // Worker не блокирован — порода доступна.
+        assert_eq!(
+            state.workers.get(&wid).unwrap().state,
+            WorkerStatus::Working
+        );
+        let comps = cell_comps(&state, _lvl, CellCoord::new(1, 0));
+        // Рок уменьшился (speed=1, ratio 1.0/(1.0+1.0)=0.5 → round=1).
+        assert_eq!(comps[0].remaining_amount, 9);
+        // Ресурс не добыт — склад полон.
+        assert_eq!(comps[1].remaining_amount, 10);
         assert_eq!(
             state
                 .storages
@@ -564,9 +575,9 @@ mod tests {
 
     #[test]
     fn proportional_mining_by_ratio() {
-        // Порода 60% + Stone 40%, total_speed=10 (один tick с большим speed).
-        // Используем 1 работника L4 (speed=8) + ещё нужно total_speed=10 →
-        // проверим пропорцию через ratio на 1 тике: rock mined≈6, stone≈4.
+        // Порода 60% + Stone 40%, total_speed=16 (один tick с большим speed).
+        // Используем 1 работника L5 (speed=16) → проверим пропорцию через
+        // ratio на 1 тике: rock mined≈10, stone≈6.
         let (mut state, _lvl, target) = build(
             &[CellCoord::new(0, 0)],
             CellCoord::new(1, 0),
