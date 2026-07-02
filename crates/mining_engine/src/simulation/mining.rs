@@ -189,8 +189,8 @@ fn mine_cell_tick(
         let worker_ids: Vec<WorkerId> = worker_ids.to_vec();
         for wid in &worker_ids {
             if let Some(w) = state.workers.get_mut(wid) {
-                w.state = WorkerStatus::Idle;
                 w.target_cell = None;
+                w.state = WorkerStatus::Working;
             }
         }
         refresh_reachable(state, level);
@@ -374,7 +374,7 @@ mod tests {
             0
         );
         let w = state.workers.get(&wid).unwrap();
-        assert_eq!(w.state, WorkerStatus::Idle);
+        assert_eq!(w.state, WorkerStatus::Working);
         assert!(w.target_cell.is_none());
         // Placement сохраняется (Go: worker стоит на клетке после выработки).
         assert_eq!(w.assigned_cell, Some(CellId::new(0)));

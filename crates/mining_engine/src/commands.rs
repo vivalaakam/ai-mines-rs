@@ -25,7 +25,7 @@ pub enum EngineCommand {
     },
     /// Снять работника без штрафа; прогресс сохраняется.
     UnassignWorker { worker_id: WorkerId },
-    /// Остановить работника (Go `stop_worker`): снять с клетки, idle.
+    /// Остановить работника (Go `stop_worker`): снять с клетки.
     StopWorker { worker_id: WorkerId },
     /// Явное назначение target + position (Go `assign_worker_to_target_cell`).
     AssignWorkerToTargetCell {
@@ -35,7 +35,7 @@ pub enum EngineCommand {
     },
     /// Купить работника (уровень по правилу unlock).
     BuyWorker,
-    /// Объединить 2 свободных работников одного уровня в 1 следующего.
+    /// Объединить 2 работников одного уровня в 1 следующего.
     MergeWorkers { a: WorkerId, b: WorkerId },
     /// Создать новый склад для ресурса.
     BuyStorage { resource_id: ResourceId },
@@ -59,7 +59,7 @@ pub enum EngineCommand {
         level_id: LevelId,
         target_cell_id: CellId,
     },
-    /// Переместить idle-работника на проходимую клетку (Go `place_idle_worker`).
+    /// Переместить работника на проходимую клетку и искать соседнюю добычу.
     PlaceWorker {
         worker_id: WorkerId,
         level_id: LevelId,

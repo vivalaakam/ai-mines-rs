@@ -638,7 +638,7 @@ fn str_to_worker_status(value: &str) -> WorkerStatus {
     match value {
         "working" => WorkerStatus::Working,
         "blocked_by_storage" => WorkerStatus::BlockedByStorage,
-        _ => WorkerStatus::Idle,
+        _ => WorkerStatus::Working,
     }
 }
 

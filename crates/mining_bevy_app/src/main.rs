@@ -125,12 +125,14 @@ struct MapInputState {
     press_screen: Option<Vec2>,
     press_worker: Option<WorkerId>,
     press_camera: Option<Vec2>,
+    dragging_worker: Option<WorkerId>,
 }
 
 #[derive(Resource, Default)]
 struct MapEntities {
     cells: HashMap<CellCoord, Entity>,
     workers: HashMap<WorkerId, Entity>,
+    overlays: Vec<Entity>,
 }
 
 #[derive(Component)]
@@ -154,6 +156,27 @@ struct MergeModalRoot;
 
 #[derive(Component)]
 struct MergeModalLabel;
+
+#[derive(Component)]
+struct MergePreviewBadge {
+    #[expect(dead_code)]
+    side: MergePreviewSide,
+}
+
+#[derive(Component)]
+struct MergePreviewResult;
+
+#[derive(Component)]
+struct MergeBadgeLevelText;
+
+#[derive(Component)]
+struct MergeResultLevelText;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MergePreviewSide {
+    A,
+    B,
+}
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 enum MergeModalAction {
@@ -199,12 +222,14 @@ impl Plugin for MiningAppPlugin {
                     merge_modal_clicks,
                     sync_merge_modal,
                     keyboard_input_to_commands,
+                    map_keyboard_shortcuts,
                     ui_action_to_commands,
                     dispatch_engine_commands,
                     tick_loop,
                     sync_level_view,
                     refresh_hud,
-                ),
+                )
+                    .chain(),
             );
     }
 }
@@ -278,13 +303,146 @@ fn center_camera_on_start(
     camera.y = camera.y.max(0.0);
 }
 
-fn cursor_to_cell(cursor: Vec2, camera: &MapCamera, tile: f32) -> CellCoord {
-    let world_x = camera.x + cursor.x;
-    let world_y = camera.y + cursor.y;
+fn worker_display_coord(
+    view: &LevelView,
+    worker: &mining_engine::read::LevelViewWorker,
+) -> Option<CellCoord> {
+    worker.position.or_else(|| {
+        worker
+            .position_cell
+            .and_then(|id| view.cells.iter().find(|c| c.id == id).map(|c| c.coord))
+    })
+}
+
+fn worker_on_cell(view: &LevelView, coord: CellCoord) -> Option<WorkerId> {
+    view.cells
+        .iter()
+        .find(|c| c.coord == coord)
+        .and_then(|c| c.occupied_by_worker)
+}
+
+fn selected_worker_coord(view: &LevelView, worker_id: WorkerId) -> Option<CellCoord> {
+    view.cells
+        .iter()
+        .find(|c| c.occupied_by_worker == Some(worker_id))
+        .map(|c| c.coord)
+        .or_else(|| {
+            view.workers
+                .iter()
+                .find(|w| w.id == worker_id)
+                .and_then(|w| worker_display_coord(view, w))
+        })
+}
+
+fn cursor_to_cell(cursor: Vec2, camera: &MapCamera, window: &Window, tile: f32) -> CellCoord {
+    let map_w = map_area_width(window);
+    let world_x = cursor.x - window.width() * 0.5 + camera.x + map_w * 0.5;
+    let world_y = -cursor.y - camera.y;
     CellCoord::new(
-        (world_x / tile).floor() as i32,
-        (world_y / tile).floor() as i32,
+        ((world_x - tile * 0.5) / tile).floor() as i32,
+        ((-world_y - tile * 0.5) / tile).floor() as i32,
     )
+}
+
+const SELECT_BORDER_COLOR: Color = Color::srgb(1.0, 0.88, 0.12);
+
+fn spawn_selection_border(commands: &mut Commands, coord: CellCoord, tile: f32) -> Vec<Entity> {
+    let center = cell_world_pos(coord, tile);
+    let thickness = (tile * 0.14).clamp(2.5, 6.0);
+    let span = tile - thickness;
+    let half = tile * 0.5;
+    let edges = [
+        (
+            Vec2::new(span, thickness),
+            Vec3::new(0.0, half - thickness * 0.5, 0.0),
+        ),
+        (
+            Vec2::new(span, thickness),
+            Vec3::new(0.0, -half + thickness * 0.5, 0.0),
+        ),
+        (
+            Vec2::new(thickness, span),
+            Vec3::new(-half + thickness * 0.5, 0.0, 0.0),
+        ),
+        (
+            Vec2::new(thickness, span),
+            Vec3::new(half - thickness * 0.5, 0.0, 0.0),
+        ),
+    ];
+    edges
+        .into_iter()
+        .map(|(size, offset)| {
+            commands
+                .spawn((
+                    Sprite {
+                        color: SELECT_BORDER_COLOR,
+                        custom_size: Some(size),
+                        ..default()
+                    },
+                    Transform::from_translation(center + offset.with_z(0.35)),
+                ))
+                .id()
+        })
+        .collect()
+}
+
+fn worker_level_color(level: u32) -> Color {
+    match level {
+        1 => Color::srgb(0.28, 0.58, 0.96),
+        2 => Color::srgb(0.30, 0.78, 0.48),
+        3 => Color::srgb(0.96, 0.82, 0.24),
+        4 => Color::srgb(0.96, 0.52, 0.22),
+        5 => Color::srgb(0.82, 0.38, 0.88),
+        _ => Color::srgb(0.92, 0.32, 0.38),
+    }
+}
+
+fn spawn_worker_sprite(
+    commands: &mut Commands,
+    worker_id: WorkerId,
+    pos: CellCoord,
+    tile: f32,
+    sprite_size: f32,
+    level: u32,
+) -> Entity {
+    let center = cell_world_pos(pos, tile);
+    let color = worker_level_color(level);
+    let body = sprite_size * 0.55;
+    let font_px = (body * 0.62).clamp(10.0, 22.0);
+    commands
+        .spawn((
+            Sprite {
+                color,
+                custom_size: Some(Vec2::splat(body)),
+                ..default()
+            },
+            Transform::from_translation(center.with_z(1.0)),
+            MapWorker { worker_id },
+        ))
+        .with_children(|parent| {
+            parent.spawn((
+                Text2d::new(level.to_string()),
+                TextFont {
+                    font_size: FontSize::Px(font_px),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.98, 0.98, 1.0)),
+                Transform::from_translation(Vec3::Z * 0.15),
+            ));
+        })
+        .id()
+}
+
+fn drag_ghost_cell(
+    input: &MapInputState,
+    cursor: Option<Vec2>,
+    camera: &MapCamera,
+    window: &Window,
+    tile: f32,
+) -> Option<CellCoord> {
+    input.dragging_worker?;
+    let cursor = cursor?;
+    Some(cursor_to_cell(cursor, camera, window, tile))
 }
 
 fn spawn_merge_modal(mut commands: Commands) {
@@ -325,6 +483,84 @@ fn spawn_merge_modal(mut commands: Commands) {
                     TextColor(Color::WHITE),
                     MergeModalLabel,
                 ));
+                panel
+                    .spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        column_gap: Val::Px(16.0),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        for side in [MergePreviewSide::A, MergePreviewSide::B] {
+                            row.spawn((
+                                Node {
+                                    width: Val::Px(52.0),
+                                    height: Val::Px(52.0),
+                                    justify_content: JustifyContent::Center,
+                                    align_items: AlignItems::Center,
+                                    border: UiRect::all(Val::Px(2.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(worker_level_color(1)),
+                                BorderColor::all(Color::srgb(0.9, 0.9, 0.95)),
+                                MergePreviewBadge { side },
+                            ))
+                            .with_children(|badge| {
+                                badge.spawn((
+                                    Text::new("1"),
+                                    TextFont {
+                                        font_size: FontSize::Px(20.0),
+                                        ..default()
+                                    },
+                                    TextColor(Color::WHITE),
+                                    MergeBadgeLevelText,
+                                ));
+                            });
+                            if side == MergePreviewSide::A {
+                                row.spawn((
+                                    Text::new("+"),
+                                    TextFont {
+                                        font_size: FontSize::Px(22.0),
+                                        ..default()
+                                    },
+                                    TextColor(Color::srgb(0.75, 0.75, 0.8)),
+                                ));
+                            }
+                        }
+                        row.spawn((
+                            Text::new("→"),
+                            TextFont {
+                                font_size: FontSize::Px(22.0),
+                                ..default()
+                            },
+                            TextColor(Color::srgb(0.75, 0.75, 0.8)),
+                        ));
+                        row.spawn((
+                            Node {
+                                width: Val::Px(52.0),
+                                height: Val::Px(52.0),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                border: UiRect::all(Val::Px(2.0)),
+                                ..default()
+                            },
+                            BackgroundColor(worker_level_color(2)),
+                            BorderColor::all(Color::srgb(1.0, 0.9, 0.35)),
+                            MergePreviewResult,
+                        ))
+                        .with_children(|badge| {
+                            badge.spawn((
+                                Text::new("2"),
+                                TextFont {
+                                    font_size: FontSize::Px(20.0),
+                                    ..default()
+                                },
+                                TextColor(Color::WHITE),
+                                MergeResultLevelText,
+                            ));
+                        });
+                    });
                 panel
                     .spawn(Node {
                         flex_direction: FlexDirection::Row,
@@ -441,8 +677,24 @@ fn sync_level_view(
     for entity in map.workers.drain().map(|(_, e)| e) {
         commands.entity(entity).despawn();
     }
+    for entity in map.overlays.drain(..) {
+        commands.entity(entity).despawn();
+    }
+
+    let cursor = window.cursor_position();
+    let ghost_coord = drag_ghost_cell(&input, cursor, &camera, window, tile);
+
+    let highlight_coord = ghost_coord.or_else(|| {
+        input
+            .selected_worker
+            .and_then(|wid| selected_worker_coord(&view, wid))
+    });
 
     for cell in &view.cells {
+        if highlight_coord == Some(cell.coord) {
+            map.overlays
+                .extend(spawn_selection_border(&mut commands, cell.coord, tile));
+        }
         let color = cell_color(cell.kind, cell.visibility, cell.accessibility);
         let entity = commands
             .spawn((
@@ -462,35 +714,30 @@ fn sync_level_view(
     }
 
     for worker in &view.workers {
-        let pos = worker
-            .position
-            .or_else(|| {
-                worker
-                    .position_cell
-                    .and_then(|id| view.cells.iter().find(|c| c.id == id).map(|c| c.coord))
-            })
-            .unwrap_or(CellCoord::new(0, 0));
-        let color = if input.selected_worker == Some(worker.id) {
-            Color::srgb(1.0, 0.85, 0.2)
-        } else if input.press_worker == Some(worker.id) {
-            Color::srgb(0.95, 0.65, 0.25)
-        } else {
-            Color::srgb(0.2, 0.55, 0.95)
-        };
-        let entity = commands
-            .spawn((
-                Sprite {
-                    color,
-                    custom_size: Some(Vec2::splat(sprite_size * 0.55)),
-                    ..default()
-                },
-                Transform::from_translation(cell_world_pos(pos, tile).with_z(1.0)),
-                MapWorker {
-                    worker_id: worker.id,
-                },
-            ))
-            .id();
+        if input.dragging_worker == Some(worker.id) {
+            continue;
+        }
+        let pos = worker_display_coord(&view, worker).unwrap_or(CellCoord::new(0, 0));
+        let entity = spawn_worker_sprite(
+            &mut commands,
+            worker.id,
+            pos,
+            tile,
+            sprite_size,
+            worker.worker_level,
+        );
         map.workers.insert(worker.id, entity);
+    }
+
+    if let (Some(worker_id), Some(ghost)) = (input.dragging_worker, ghost_coord) {
+        let level = view
+            .workers
+            .iter()
+            .find(|w| w.id == worker_id)
+            .map(|w| w.worker_level)
+            .unwrap_or(1);
+        let entity = spawn_worker_sprite(&mut commands, worker_id, ghost, tile, sprite_size, level);
+        map.overlays.push(entity);
     }
 }
 
@@ -583,15 +830,19 @@ fn map_interaction(
     if mouse.just_pressed(MouseButton::Left) {
         input.press_screen = Some(cursor);
         input.press_camera = Some(Vec2::new(camera.x, camera.y));
-        let cell = cursor_to_cell(cursor, &camera, tile);
-        input.press_worker = worker_at_cell(&view, cell).map(|w| w.id);
+        let cell = cursor_to_cell(cursor, &camera, window, tile);
+        input.press_worker = worker_on_cell(&view, cell);
     }
 
     if mouse.pressed(MouseButton::Left)
         && let (Some(press), Some(cam_start)) = (input.press_screen, input.press_camera)
     {
         let delta = cursor - press;
-        if input.press_worker.is_none() && delta.length_squared() > CLICK_MOVE_THRESHOLD_SQ {
+        if let Some(worker_id) = input.press_worker {
+            if delta.length_squared() > CLICK_MOVE_THRESHOLD_SQ {
+                input.dragging_worker = Some(worker_id);
+            }
+        } else if delta.length_squared() > CLICK_MOVE_THRESHOLD_SQ {
             camera.x = cam_start.x + delta.x;
             camera.y = cam_start.y - delta.y;
             clamp_camera(&mut camera, window);
@@ -599,25 +850,27 @@ fn map_interaction(
     }
 
     if mouse.just_released(MouseButton::Left) {
-        let release_cell = cursor_to_cell(cursor, &camera, tile);
+        let release_cell = cursor_to_cell(cursor, &camera, window, tile);
         let press_worker = input.press_worker.take();
         let press_screen = input.press_screen.take();
         input.press_camera = None;
+        let dragging = input.dragging_worker.take();
 
         let Some(press) = press_screen else {
             return;
         };
         let delta = cursor - press;
         if delta.length_squared() <= CLICK_MOVE_THRESHOLD_SQ {
+            let clicked_worker = press_worker.or_else(|| worker_on_cell(&view, release_cell));
             handle_map_click(
                 &mut input,
                 &view,
-                press_worker,
+                clicked_worker,
                 release_cell,
                 level_id,
                 &mut events,
             );
-        } else if let Some(worker_id) = press_worker {
+        } else if let Some(worker_id) = dragging.or(press_worker) {
             handle_worker_drag_drop(
                 &mut input,
                 &view,
@@ -685,12 +938,12 @@ fn handle_worker_drag_drop(
     level_id: LevelId,
     events: &mut MessageWriter<EngineCommandEvent>,
 ) {
-    if let Some(target) = worker_at_cell(view, release_cell)
-        && target.id != worker_id
+    if let Some(target_id) = worker_on_cell(view, release_cell)
+        && target_id != worker_id
     {
         events.write(EngineCommandEvent(EngineCommand::MergeWorkers {
             a: worker_id,
-            b: target.id,
+            b: target_id,
         }));
         input.selected_worker = None;
         return;
@@ -727,10 +980,19 @@ fn merge_modal_clicks(
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn sync_merge_modal(
     input: Res<MapInputState>,
     mut modal: Query<&mut Visibility, With<MergeModalRoot>>,
-    mut label: Query<&mut Text, With<MergeModalLabel>>,
+    mut texts: ParamSet<(
+        Query<&mut Text, With<MergeModalLabel>>,
+        Query<&mut Text, With<MergeBadgeLevelText>>,
+        Query<&mut Text, With<MergeResultLevelText>>,
+    )>,
+    mut previews: ParamSet<(
+        Query<&mut BackgroundColor, With<MergePreviewBadge>>,
+        Query<&mut BackgroundColor, With<MergePreviewResult>>,
+    )>,
 ) {
     let visible = input.pending_merge.is_some();
     for mut vis in &mut modal {
@@ -740,10 +1002,44 @@ fn sync_merge_modal(
             Visibility::Hidden
         };
     }
-    if let Some(merge) = input.pending_merge {
-        for mut text in &mut label {
-            **text = format!("Merge two Lv{} workers?", merge.level);
-        }
+    let Some(merge) = input.pending_merge else {
+        return;
+    };
+    let merged_level = merge.level + 1;
+    for mut text in texts.p0().iter_mut() {
+        **text = format!(
+            "Merge two Lv{} workers into Lv{}?",
+            merge.level, merged_level
+        );
+    }
+    for mut bg in previews.p0().iter_mut() {
+        *bg = BackgroundColor(worker_level_color(merge.level));
+    }
+    for mut text in texts.p1().iter_mut() {
+        **text = merge.level.to_string();
+    }
+    for mut bg in previews.p1().iter_mut() {
+        *bg = BackgroundColor(worker_level_color(merged_level));
+    }
+    for mut text in texts.p2().iter_mut() {
+        **text = merged_level.to_string();
+    }
+}
+
+fn map_keyboard_shortcuts(
+    keyboard: Option<Res<ButtonInput<KeyCode>>>,
+    mut input: ResMut<MapInputState>,
+) {
+    let Some(keyboard) = keyboard else {
+        return;
+    };
+    if keyboard.just_pressed(KeyCode::Escape) {
+        input.selected_worker = None;
+        input.pending_merge = None;
+        input.dragging_worker = None;
+        input.press_worker = None;
+        input.press_screen = None;
+        input.press_camera = None;
     }
 }
 
@@ -764,13 +1060,6 @@ fn placement_cell_at(
             && c.visibility == CellVisibility::Scouted
             && matches!(c.kind, CellKind::Empty | CellKind::StairsArea)
     })
-}
-
-fn worker_at_cell(
-    view: &LevelView,
-    coord: CellCoord,
-) -> Option<&mining_engine::read::LevelViewWorker> {
-    view.workers.iter().find(|w| w.position == Some(coord))
 }
 
 fn deposit_at_cell(
@@ -824,11 +1113,23 @@ fn ui_action_to_commands(
 
 fn dispatch_engine_commands(
     mut engine: ResMut<EngineResource>,
+    mut input: ResMut<MapInputState>,
     save_path: Res<SavePath>,
     mut events: MessageReader<EngineCommandEvent>,
 ) {
     for event in events.read() {
-        let result = engine.apply(event.0);
+        let command = event.0;
+        let result = engine.apply(command);
+        if result.ok {
+            match command {
+                EngineCommand::MergeWorkers { .. } | EngineCommand::BuyWorker => {
+                    input.selected_worker = None;
+                    input.pending_merge = None;
+                    input.dragging_worker = None;
+                }
+                _ => {}
+            }
+        }
         handle_engine_events(&engine, &save_path, &result.events);
     }
 }
@@ -854,6 +1155,9 @@ fn tick_loop(
 fn refresh_hud(engine: Res<EngineResource>, mut hud: Query<&mut Text, With<HudText>>) {
     let ReadResult::PlayerSummary(summary) = engine.engine.read(EngineQuery::GetPlayerSummary)
     else {
+        return;
+    };
+    let ReadResult::Workers(workers) = engine.engine.read(EngineQuery::GetWorkers) else {
         return;
     };
     let ReadResult::AvailableOrders(available) =
@@ -897,8 +1201,17 @@ fn refresh_hud(engine: Res<EngineResource>, mut hud: Query<&mut Text, With<HudTe
             }
         ),
         String::new(),
-        "Resources:".to_string(),
+        "Workers:".to_string(),
     ];
+    if workers.workers.is_empty() {
+        lines.push("  (none)".to_string());
+    } else {
+        for worker in &workers.workers {
+            lines.push(format!("  #{}  Lv{}", worker.id.get(), worker.level));
+        }
+    }
+    lines.push(String::new());
+    lines.push("Resources:".to_string());
     let mut any_resource = false;
     for resource in &resources.resources {
         if resource.total_stored == 0 {
@@ -911,12 +1224,12 @@ fn refresh_hud(engine: Res<EngineResource>, mut hud: Query<&mut Text, With<HudTe
         lines.push("  (none mined yet)".to_string());
     }
     lines.push(String::new());
-    lines.push("[B] buy worker  [P] save".to_string());
+    lines.push("[B] buy worker  [P] save  [Esc] deselect".to_string());
     lines.push("LMB: select / drag map / assign".to_string());
     lines.push("merge: click same-level worker".to_string());
 
     for mut text in &mut hud {
-        **text = lines.join("\n");
+        *text = Text::new(lines.join("\n"));
     }
 }
 
@@ -949,6 +1262,7 @@ mod tests {
         app.add_plugins(MinimalPlugins)
             .insert_resource(EngineResource::new())
             .insert_resource(SavePath::default())
+            .init_resource::<MapInputState>()
             .add_message::<EngineCommandEvent>()
             .add_systems(Update, dispatch_engine_commands);
         app.world_mut()
@@ -963,6 +1277,33 @@ mod tests {
             panic!("wrong read result");
         };
         assert_eq!(storages.len(), 13);
+    }
+
+    #[test]
+    fn cursor_to_cell_roundtrip() {
+        let tile = 32.0;
+        let map_w = 980.0;
+        let window_w = 1920.0;
+        let camera = MapCamera { x: 120.0, y: 80.0 };
+        for coord in [
+            CellCoord::new(5, 10),
+            CellCoord::new(0, 0),
+            CellCoord::new(40, 25),
+        ] {
+            let world_x = coord.x() as f32 * tile + tile * 0.5;
+            let world_y = -(coord.y() as f32 * tile + tile * 0.5);
+            let cursor = Vec2::new(
+                world_x + window_w * 0.5 - camera.x - map_w * 0.5,
+                -world_y - camera.y,
+            );
+            let world_x2 = cursor.x - window_w * 0.5 + camera.x + map_w * 0.5;
+            let world_y2 = -cursor.y - camera.y;
+            let back = CellCoord::new(
+                ((world_x2 - tile * 0.5) / tile).floor() as i32,
+                ((-world_y2 - tile * 0.5) / tile).floor() as i32,
+            );
+            assert_eq!(back, coord);
+        }
     }
 
     #[test]

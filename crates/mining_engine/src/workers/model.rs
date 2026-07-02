@@ -15,11 +15,13 @@ pub enum MiningSide {
     East,
 }
 
-/// Состояние работника (docs/game-design.md, persistence.md).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+/// Состояние работника (docs/persistence.md).
+///
+/// `Idle` — только legacy persistence; в рантайме работник `Working` или `BlockedByStorage`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum WorkerStatus {
-    #[default]
     Idle,
+    #[default]
     Working,
     BlockedByStorage,
 }
@@ -47,7 +49,7 @@ impl Worker {
         Self {
             id,
             level,
-            state: WorkerStatus::Idle,
+            state: WorkerStatus::Working,
             assigned_cell: None,
             target_cell: None,
         }
@@ -108,11 +110,11 @@ mod tests {
     }
 
     #[test]
-    fn worker_new_is_idle_with_speed() {
+    fn worker_new_starts_working_with_speed() {
         let w = Worker::new(WorkerId::new(7), 3);
         assert_eq!(w.id, WorkerId::new(7));
         assert_eq!(w.level, 3);
-        assert_eq!(w.state, WorkerStatus::Idle);
+        assert_eq!(w.state, WorkerStatus::Working);
         assert!(w.assigned_cell.is_none());
         assert!(w.target_cell.is_none());
         assert_eq!(w.speed(), 3);

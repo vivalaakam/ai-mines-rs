@@ -400,4 +400,28 @@ mod tests {
         assert!(r.ok);
         assert_eq!(engine.export_state().tick, Tick::new(3));
     }
+
+    #[test]
+    fn merge_two_workers_updates_count_and_level() {
+        let mut engine = GameEngineImpl::new(cfg());
+        engine.apply(EngineCommand::BuyWorker);
+        engine.apply(EngineCommand::BuyWorker);
+        let ReadResult::Workers(before) = engine.read(EngineQuery::GetWorkers) else {
+            panic!("expected workers snapshot");
+        };
+        assert_eq!(before.workers.len(), 2);
+        let a = before.workers[0].id;
+        let b = before.workers[1].id;
+        assert_eq!(before.workers[0].level, 1);
+        assert!(engine.apply(EngineCommand::MergeWorkers { a, b }).ok);
+        let ReadResult::PlayerSummary(summary) = engine.read(EngineQuery::GetPlayerSummary) else {
+            panic!("expected player summary");
+        };
+        assert_eq!(summary.worker_count, 1);
+        let ReadResult::Workers(after) = engine.read(EngineQuery::GetWorkers) else {
+            panic!("expected workers snapshot");
+        };
+        assert_eq!(after.workers.len(), 1);
+        assert_eq!(after.workers[0].level, 2);
+    }
 }

@@ -56,6 +56,50 @@ fn side_taken(state: &EngineState, target_id: CellId, side: MiningSide) -> bool 
     })
 }
 
+/// Снимок назначения для отката merge (Go `apply.lua` `previousAssignments`).
+#[derive(Clone, Copy, Debug)]
+pub struct AssignmentSnapshot {
+    pub level_id: LevelId,
+    pub target_cell: Option<CellId>,
+    pub position_cell: Option<CellId>,
+}
+
+pub fn snapshot_assignment(state: &EngineState, worker_id: WorkerId) -> Option<AssignmentSnapshot> {
+    let w = state.workers.get(&worker_id)?;
+    let level_id = w
+        .assigned_cell
+        .or(w.target_cell)
+        .and_then(|id| state.cell_index.get(&id).map(|(lvl, _)| *lvl))?;
+    Some(AssignmentSnapshot {
+        level_id,
+        target_cell: w.target_cell,
+        position_cell: w.assigned_cell,
+    })
+}
+
+pub fn restore_assignment(state: &mut EngineState, worker_id: WorkerId, snap: AssignmentSnapshot) {
+    if let (Some(target), Some(position)) = (snap.target_cell, snap.position_cell) {
+        let _ = assign_worker_to_target_cell(state, worker_id, target, position);
+    } else if let Some(position) = snap.position_cell
+        && let Some((_, coord)) = state.cell_index.get(&position).copied()
+    {
+        crate::workers::management::place_worker_and_seek_work(
+            state,
+            worker_id,
+            snap.level_id,
+            coord,
+        );
+    }
+}
+
+/// Снять с клетки, оставить в состоянии «ищет работу».
+pub fn prepare_worker_for_reassignment(state: &mut EngineState, worker_id: WorkerId) {
+    detach_worker(state, worker_id);
+    if let Some(w) = state.workers.get_mut(&worker_id) {
+        w.state = WorkerStatus::Working;
+    }
+}
+
 /// Освободить placement/target без смены `state` (idle/working).
 pub fn detach_worker(state: &mut EngineState, worker_id: WorkerId) {
     let Some(worker) = state.workers.get(&worker_id).cloned() else {
@@ -73,14 +117,14 @@ pub fn detach_worker(state: &mut EngineState, worker_id: WorkerId) {
     }
 }
 
-/// Остановить работника (Go `stop_worker`): detach + idle.
+/// Остановить работника (Go `stop_worker`): detach, без «idle».
 pub fn stop_worker(state: &mut EngineState, worker_id: WorkerId) -> ApplyResult {
     if !state.workers.contains_key(&worker_id) {
         return err(EngineError::NotFound);
     }
     detach_worker(state, worker_id);
     if let Some(w) = state.workers.get_mut(&worker_id) {
-        w.state = WorkerStatus::Idle;
+        w.state = WorkerStatus::Working;
     }
     ok()
 }
@@ -96,16 +140,19 @@ pub fn assign_worker_to_target_cell(
         Some(w) => w,
         None => return err(EngineError::NotFound),
     };
-    if worker.state != WorkerStatus::Idle {
-        return err(EngineError::WorkerBusy);
-    }
-    if worker.target_cell.is_some() {
-        return err(EngineError::WorkerBusy);
-    }
-    if worker
-        .assigned_cell
-        .is_some_and(|id| id != position_cell_id)
+    if worker.target_cell.is_some()
+        || worker
+            .assigned_cell
+            .is_some_and(|id| id != position_cell_id)
     {
+        prepare_worker_for_reassignment(state, worker_id);
+    }
+
+    let worker = match state.workers.get(&worker_id) {
+        Some(w) => w,
+        None => return err(EngineError::NotFound),
+    };
+    if worker.target_cell.is_some() {
         return err(EngineError::WorkerBusy);
     }
 
@@ -179,15 +226,15 @@ pub fn assign_worker_to_target_cell(
 
 /// Назначить на Deposit, автоматически выбрав первую свободную соседнюю позицию.
 pub fn assign_worker(state: &mut EngineState, worker_id: WorkerId, cell_id: CellId) -> ApplyResult {
-    let worker = match state.workers.get(&worker_id) {
-        Some(w) => w,
-        None => return err(EngineError::NotFound),
-    };
-    if worker.state != WorkerStatus::Idle
-        || worker.assigned_cell.is_some()
-        || worker.target_cell.is_some()
+    if !state.workers.contains_key(&worker_id) {
+        return err(EngineError::NotFound);
+    }
+    if state
+        .workers
+        .get(&worker_id)
+        .is_some_and(|w| w.target_cell.is_some() || w.assigned_cell.is_some())
     {
-        return err(EngineError::WorkerBusy);
+        prepare_worker_for_reassignment(state, worker_id);
     }
 
     let (level, target_coord) = match state.cell_index.get(&cell_id).copied() {
@@ -247,7 +294,7 @@ pub fn assign_worker_to_deposit(
     if state
         .workers
         .get(&worker_id)
-        .is_some_and(|w| w.state != WorkerStatus::Idle)
+        .is_some_and(|w| w.target_cell.is_some() || w.assigned_cell.is_some())
     {
         let stopped = stop_worker(state, worker_id);
         if !stopped.ok {
@@ -272,7 +319,7 @@ pub fn try_auto_continue(
     if state
         .workers
         .get(&worker_id)
-        .is_some_and(|w| w.state != WorkerStatus::Idle)
+        .is_some_and(|w| w.target_cell.is_some())
     {
         return;
     }
@@ -494,7 +541,7 @@ mod tests {
         assign_worker(&mut state, wid, target);
         assert!(stop_worker(&mut state, wid).ok);
         let w = state.workers.get(&wid).unwrap();
-        assert_eq!(w.state, WorkerStatus::Idle);
+        assert_eq!(w.state, WorkerStatus::Working);
         assert!(w.target_cell.is_none());
         assert!(w.assigned_cell.is_none());
     }
@@ -524,7 +571,7 @@ mod tests {
     }
 
     #[test]
-    fn assign_busy_worker_rejected() {
+    fn assign_busy_worker_reassigned() {
         let (mut state, _lvl, target, _placement) = build_state(&[CellCoord::new(0, 0)]);
         let wid = WorkerId::new(1);
         state.workers.insert(wid, Worker::new(wid, 1));
@@ -534,7 +581,8 @@ mod tests {
             w.target_cell = Some(target);
         }
         let r = assign_worker(&mut state, wid, target);
-        assert_eq!(r.error, Some(EngineError::WorkerBusy));
+        assert!(r.ok);
+        assert_eq!(state.workers.get(&wid).unwrap().target_cell, Some(target));
     }
 
     #[test]
@@ -584,7 +632,7 @@ mod tests {
 
         assert!(unassign_worker(&mut state, wid).ok);
         let w = state.workers.get(&wid).unwrap();
-        assert_eq!(w.state, WorkerStatus::Idle);
+        assert_eq!(w.state, WorkerStatus::Working);
         assert!(w.assigned_cell.is_none());
 
         let (plx, ply) = local_of(CellCoord::new(0, 0));
