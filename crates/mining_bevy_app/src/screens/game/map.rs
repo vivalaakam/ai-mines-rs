@@ -277,8 +277,19 @@ pub(crate) fn sync_level_view(
         &mut selection_sprites,
     );
 
+    let selected_target: Option<CellId> = input
+        .selected_worker
+        .and_then(|wid| view.workers.iter().find(|w| w.id == wid))
+        .and_then(|w| w.target_cell);
+
     for cell in &view.cells {
-        let color = cell_color(cell.kind, cell.visibility, cell.accessibility);
+        let color = cell_fill_color(
+            cell.id,
+            cell.kind,
+            cell.visibility,
+            cell.accessibility,
+            selected_target,
+        );
         let entity = commands
             .spawn((
                 Sprite {
@@ -353,4 +364,83 @@ fn brighten(color: Color, amount: f32) -> Color {
         (b + amount).min(1.0),
         a,
     )
+}
+
+/// Pure color of magenta indicating the target cell of the currently
+/// selected worker.
+const SELECTED_TARGET_COLOR: Color = Color::srgb(1.0, 0.0, 1.0);
+
+/// Resolves the fill color for a single map cell: highlights it magenta when
+/// it is the target cell of the currently selected worker, otherwise falls
+/// back to the normal [`cell_color`] rules.
+fn cell_fill_color(
+    cell_id: CellId,
+    kind: CellKind,
+    visibility: CellVisibility,
+    accessibility: CellAccessibility,
+    selected_target: Option<CellId>,
+) -> Color {
+    if selected_target == Some(cell_id) {
+        return SELECTED_TARGET_COLOR;
+    }
+    cell_color(kind, visibility, accessibility)
+}
+
+#[cfg(test)]
+mod cell_fill_color_tests {
+    use super::*;
+
+    #[test]
+    fn target_cell_is_magenta_when_selected() {
+        let cell_id = CellId::new(1);
+        let color = cell_fill_color(
+            cell_id,
+            CellKind::Deposit,
+            CellVisibility::Scouted,
+            CellAccessibility::Reachable,
+            Some(cell_id),
+        );
+        assert_eq!(color, SELECTED_TARGET_COLOR);
+    }
+
+    #[test]
+    fn non_target_cell_keeps_normal_color_when_selected() {
+        let selected_id = CellId::new(1);
+        let other_id = CellId::new(2);
+        let color = cell_fill_color(
+            other_id,
+            CellKind::Deposit,
+            CellVisibility::Scouted,
+            CellAccessibility::Reachable,
+            Some(selected_id),
+        );
+        assert_eq!(
+            color,
+            cell_color(
+                CellKind::Deposit,
+                CellVisibility::Scouted,
+                CellAccessibility::Reachable
+            )
+        );
+    }
+
+    #[test]
+    fn cell_keeps_normal_color_when_nothing_selected() {
+        let cell_id = CellId::new(1);
+        let color = cell_fill_color(
+            cell_id,
+            CellKind::Empty,
+            CellVisibility::Scouted,
+            CellAccessibility::Reachable,
+            None,
+        );
+        assert_eq!(
+            color,
+            cell_color(
+                CellKind::Empty,
+                CellVisibility::Scouted,
+                CellAccessibility::Reachable
+            )
+        );
+    }
 }
