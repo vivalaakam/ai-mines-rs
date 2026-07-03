@@ -4,8 +4,9 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use mining_engine::LevelView;
 use mining_shared::{
-    cell::{CellAccessibility, CellKind, CellVisibility},
-    ids::{CellId, WorkerId},
+    cell::{CellAccessibility, CellKind, CellVisibility, ComponentKind},
+    ids::{CellId, ResourceId, WorkerId},
+    resources::resource_color,
     types::CellCoord,
 };
 
@@ -283,11 +284,17 @@ pub(crate) fn sync_level_view(
         .and_then(|w| w.target_cell);
 
     for cell in &view.cells {
+        let resource_id = cell
+            .components
+            .iter()
+            .find(|c| c.kind == ComponentKind::Resource)
+            .and_then(|c| c.resource_id);
         let color = cell_fill_color(
             cell.id,
             cell.kind,
             cell.visibility,
             cell.accessibility,
+            resource_id,
             selected_target,
         );
         let entity = commands
@@ -339,13 +346,20 @@ fn cell_color(
     kind: CellKind,
     visibility: CellVisibility,
     accessibility: CellAccessibility,
+    resource_id: Option<ResourceId>,
 ) -> Color {
     if visibility == CellVisibility::Unknown {
         return Color::srgb(0.15, 0.15, 0.17);
     }
     let base = match kind {
         CellKind::Empty => Color::srgb(0.27, 0.27, 0.31),
-        CellKind::Deposit => Color::srgb(0.43, 0.31, 0.22),
+        CellKind::Deposit => match resource_id {
+            Some(rid) => {
+                let [r, g, b] = resource_color(rid);
+                Color::srgb(r, g, b)
+            }
+            None => Color::srgb(0.43, 0.31, 0.22),
+        },
         CellKind::Obstacle => Color::srgb(0.18, 0.18, 0.20),
         CellKind::StairsArea => Color::srgb(0.78, 0.67, 0.24),
     };
@@ -378,12 +392,13 @@ fn cell_fill_color(
     kind: CellKind,
     visibility: CellVisibility,
     accessibility: CellAccessibility,
+    resource_id: Option<ResourceId>,
     selected_target: Option<CellId>,
 ) -> Color {
     if selected_target == Some(cell_id) {
         return SELECTED_TARGET_COLOR;
     }
-    cell_color(kind, visibility, accessibility)
+    cell_color(kind, visibility, accessibility, resource_id)
 }
 
 #[cfg(test)]
@@ -398,6 +413,7 @@ mod cell_fill_color_tests {
             CellKind::Deposit,
             CellVisibility::Scouted,
             CellAccessibility::Reachable,
+            None,
             Some(cell_id),
         );
         assert_eq!(color, SELECTED_TARGET_COLOR);
@@ -412,6 +428,7 @@ mod cell_fill_color_tests {
             CellKind::Deposit,
             CellVisibility::Scouted,
             CellAccessibility::Reachable,
+            None,
             Some(selected_id),
         );
         assert_eq!(
@@ -419,7 +436,8 @@ mod cell_fill_color_tests {
             cell_color(
                 CellKind::Deposit,
                 CellVisibility::Scouted,
-                CellAccessibility::Reachable
+                CellAccessibility::Reachable,
+                None,
             )
         );
     }
@@ -433,14 +451,57 @@ mod cell_fill_color_tests {
             CellVisibility::Scouted,
             CellAccessibility::Reachable,
             None,
+            None,
         );
         assert_eq!(
             color,
             cell_color(
                 CellKind::Empty,
                 CellVisibility::Scouted,
-                CellAccessibility::Reachable
+                CellAccessibility::Reachable,
+                None,
             )
         );
+    }
+
+    #[test]
+    fn deposit_with_gold_resource_uses_gold_color() {
+        let gold = ResourceId::new(7);
+        let color = cell_fill_color(
+            CellId::new(1),
+            CellKind::Deposit,
+            CellVisibility::Scouted,
+            CellAccessibility::Unreachable,
+            Some(gold),
+            None,
+        );
+        let [r, g, b] = resource_color(gold);
+        assert_eq!(color, Color::srgb(r, g, b));
+        // Отличается от породы без ресурса (коричневый).
+        assert_ne!(
+            color,
+            cell_color(
+                CellKind::Deposit,
+                CellVisibility::Scouted,
+                CellAccessibility::Unreachable,
+                None,
+            )
+        );
+        // Отличается от магенты target.
+        assert_ne!(color, SELECTED_TARGET_COLOR);
+    }
+
+    #[test]
+    fn deposit_with_gold_resource_target_stays_magenta() {
+        let cell_id = CellId::new(1);
+        let color = cell_fill_color(
+            cell_id,
+            CellKind::Deposit,
+            CellVisibility::Scouted,
+            CellAccessibility::Reachable,
+            Some(ResourceId::new(7)),
+            Some(cell_id),
+        );
+        assert_eq!(color, SELECTED_TARGET_COLOR);
     }
 }
