@@ -24,6 +24,7 @@ use mining_shared::{
 };
 
 use crate::generation::chunk::chunk_of;
+use crate::generation::generator_markov::MARKOV_GEN_VERSION;
 use crate::generation::go_adapter::ensure_go_chunk;
 use crate::state::EngineState;
 
@@ -51,7 +52,11 @@ pub fn ensure_chunks_for_coords(
     }
     let mut created = 0;
     for cc in to_gen {
-        ensure_go_chunk(state, level_id, cc);
+        if state.generator_version >= MARKOV_GEN_VERSION {
+            crate::generation::generator_markov::ensure_chunk(state, level_id, cc);
+        } else {
+            ensure_go_chunk(state, level_id, cc);
+        }
         created += 1;
     }
     created
