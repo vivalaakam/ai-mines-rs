@@ -12,6 +12,7 @@ use mining_shared::{
 
 use crate::GameEngine;
 use crate::commands::{ApplyResult, EngineCommand, EngineEvent};
+use crate::generation::generator_markov::MARKOV_GEN_VERSION;
 use crate::generation::level::{create_level, level_size};
 use crate::queries::{CellInfo, EngineQuery, LevelOverview, OrderView, ReadResult, StorageView};
 use crate::simulation::levels::create_next_level;
@@ -28,7 +29,7 @@ impl GameEngineImpl {
     pub fn new(config: NewGameConfig) -> Self {
         let mut state = EngineState {
             seed_phrase: config.seed_phrase.clone(),
-            generator_version: 1,
+            generator_version: MARKOV_GEN_VERSION,
             tick: Tick::new(0),
             money: Money::new(config.balance.starting_money_cents),
             rules_config: config.rules.clone(),

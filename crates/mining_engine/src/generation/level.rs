@@ -5,6 +5,7 @@
 
 use mining_shared::{ids::LevelId, types::CellCoord};
 
+use crate::generation::generator_markov::MARKOV_GEN_VERSION;
 use crate::generation::go_adapter::create_level_from_go;
 use crate::state::{EngineState, NewGameConfig};
 
@@ -27,14 +28,20 @@ pub fn level_size(depth: u32, base: u32, mult: f32, max: u32) -> u32 {
     s.min(max).max(3)
 }
 
-/// Создать уровень `level_id` в `state`: Go-reference 5×5 + path/stairs.
+/// Создать уровень `level_id` в `state`: 5×5 + path/stairs.
+/// Dispatch по `state.generator_version`: марковский генератор при
+/// `>= MARKOV_GEN_VERSION`, иначе Go-reference (совместимость со старыми сейвами).
 /// Возвращает `(start_cell, descent_cell)`.
 pub fn create_level(
     state: &mut EngineState,
     level_id: LevelId,
     config: &NewGameConfig,
 ) -> (CellCoord, CellCoord) {
-    create_level_from_go(state, level_id, config)
+    if state.generator_version >= MARKOV_GEN_VERSION {
+        crate::generation::generator_markov::create_initial_area(state, level_id, config)
+    } else {
+        create_level_from_go(state, level_id, config)
+    }
 }
 
 #[cfg(test)]
