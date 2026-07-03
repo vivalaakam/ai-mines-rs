@@ -113,6 +113,35 @@ pub fn resource_by_name(name: &str) -> Option<&'static ResourceDef> {
     RESOURCES.iter().find(|r| r.name == name)
 }
 
+/// sRGB-палитра ресурсов (канонический порядок id 1..=12): по одному цвету
+/// на ресурс для цветового дифференцирования Deposit-клеток на карте.
+pub const RESOURCE_COLORS: [[f32; 3]; 12] = [
+    [0.62, 0.58, 0.50], // 1  Stone    тёплый бежевый (песчаник)
+    [0.78, 0.45, 0.22], // 2  Copper   медно-оранжевый
+    [0.72, 0.78, 0.82], // 3  Tin      бледно-голубовато-серый
+    [0.55, 0.32, 0.22], // 4  Iron     ржаво-коричневый
+    [0.10, 0.10, 0.14], // 5  Coal     почти чёрный
+    [0.88, 0.90, 0.93], // 6  Silver   светлый серебристо-белый
+    [0.92, 0.78, 0.18], // 7  Gold     золото
+    [0.92, 0.90, 0.88], // 8  Platinum бело-розоватый
+    [0.40, 0.45, 0.55], // 9  Titanium тёмно-стальной с синевой
+    [0.40, 0.82, 0.28], // 10 Uranium  зелёный
+    [0.45, 0.88, 0.98], // 11 Diamond  голубой
+    [0.58, 0.40, 0.90], // 12 Mithril  фиолетовый
+];
+
+/// Возвращает sRGB-цвет ресурса по его id. Индекс ресурса в `RESOURCES`
+/// совпадает с `id.get()-1` (см. тест `ids_match_index_plus_one`).
+/// На невалидном id возвращает fallback-серый, не паникуя.
+pub fn resource_color(id: ResourceId) -> [f32; 3] {
+    let idx = id.get() as usize;
+    if idx >= 1 && idx <= 12 {
+        RESOURCE_COLORS[idx - 1]
+    } else {
+        [1.0, 0.0, 0.5]
+    }
+}
+
 /// Ресурсы, доступные на уровне `depth` (`min_depth <= depth`).
 /// Таблица упорядочена по `min_depth`, поэтому результат — префикс массива.
 pub fn resources_at_depth(depth: u32) -> &'static [ResourceDef] {
@@ -158,5 +187,68 @@ mod tests {
         assert_eq!(resource_by_name("Diamond").unwrap().id.get(), 11);
         assert!(resource_by_id(ResourceId::new(99)).is_none());
         assert!(resource_by_name("Wood").is_none());
+    }
+
+    #[test]
+    fn resource_color_matches_index() {
+        // id соответствует индексу id-1 в RESOURCE_COLORS.
+        for (i, r) in RESOURCES.iter().enumerate() {
+            assert_eq!(resource_color(r.id), RESOURCE_COLORS[i]);
+        }
+    }
+
+    #[test]
+    fn resource_color_stone_gold_diamond_differ() {
+        let stone = resource_color(ResourceId::new(1));
+        let gold = resource_color(ResourceId::new(7));
+        let diamond = resource_color(ResourceId::new(11));
+        assert_ne!(stone, gold);
+        assert_ne!(gold, diamond);
+        assert_ne!(stone, diamond);
+    }
+
+    #[test]
+    fn resource_color_all_unique() {
+        for i in 1..=12u32 {
+            for j in (i + 1)..=12u32 {
+                assert_ne!(
+                    resource_color(ResourceId::new(i)),
+                    resource_color(ResourceId::new(j)),
+                    "colors collide for ids {i} and {j}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resource_color_invalid_id_fallback() {
+        assert_eq!(resource_color(ResourceId::new(0)), [1.0, 0.0, 0.5]);
+        assert_eq!(resource_color(ResourceId::new(13)), [1.0, 0.0, 0.5]);
+    }
+
+    #[test]
+    fn coal_distinct_from_unknown_and_obstacle() {
+        let coal = resource_color(ResourceId::new(5));
+        let unknown = [0.15, 0.15, 0.17];
+        let obstacle = [0.18, 0.18, 0.20];
+        // Хотя бы один канал отличается >= 0.03 от каждого системного цвета.
+        let du = coal.iter().zip(unknown.iter()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        let dob = coal.iter().zip(obstacle.iter()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(du >= 0.03, "coal too close to Unknown: coal={coal:?} unknown={unknown:?} maxdiff={du}");
+        assert!(dob >= 0.03, "coal too close to Obstacle: coal={coal:?} obstacle={obstacle:?} maxdiff={dob}");
+    }
+
+    #[test]
+    fn stone_distinct_from_coal() {
+        // Камень и уголь — оба «серые» по природе, должны различаться
+        // заметно (по hue/яркости), а не сливаться. Порог 0.30 поканально.
+        let stone = resource_color(ResourceId::new(1));
+        let coal = resource_color(ResourceId::new(5));
+        let d = stone
+            .iter()
+            .zip(coal.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(d >= 0.30, "stone too close to coal: stone={stone:?} coal={coal:?} maxdiff={d}");
     }
 }
