@@ -77,6 +77,8 @@ pub(crate) fn dispatch_engine_commands(
                 }
                 _ => {}
             }
+        } else {
+            warn!("engine command failed: {:?} -> {:?}", command, result.error);
         }
         handle_engine_events(&engine, &save_path, &result.events);
     }

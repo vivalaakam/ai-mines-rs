@@ -59,7 +59,7 @@ pub(crate) fn viewport_for_window(camera: &MapCamera, window: &Window) -> Viewpo
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone, Copy)]
 pub(crate) struct MapCamera {
     pub(crate) x: f32,
     pub(crate) y: f32,

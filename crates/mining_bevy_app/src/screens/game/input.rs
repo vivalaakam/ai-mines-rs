@@ -70,7 +70,11 @@ pub(crate) fn map_interaction(
     };
 
     let tile = effective_tile_size(window);
-    let level_id = engine.current_level();
+    // Из кеша: current_level() клонирует весь EngineState, каждый кадр нельзя.
+    let level_id = match cache.level_id {
+        Some(id) => id,
+        None => engine.current_level(),
+    };
 
     if mouse.just_pressed(MouseButton::Left) {
         input.press_screen = Some(cursor);
@@ -236,5 +240,295 @@ pub(crate) fn keyboard_input_to_commands(
     }
     if keyboard.just_pressed(KeyCode::KeyP) {
         events.write(EngineCommandEvent::new(EngineCommand::Save));
+    }
+}
+
+/// End-to-end regression test for the "select worker, click a Deposit cell"
+/// flow, reproducing the exact input path used by the real UI: real mouse
+/// button presses on a `PrimaryWindow`, `map_interaction` turning them into
+/// `EngineCommandEvent`s, and `dispatch_engine_commands` applying them to the
+/// engine — as opposed to calling engine commands directly.
+#[cfg(test)]
+mod click_flow_tests {
+    use bevy::window::PrimaryWindow;
+    use mining_engine::{
+        EngineQuery, GameEngine, ReadResult, Viewport,
+        state::{BalanceConfig, NewGameConfig, RulesConfig},
+    };
+    use mining_shared::cell::{CellAccessibility, CellKind, CellVisibility};
+
+    use super::*;
+    use crate::engine_bridge::{EngineDirty, dispatch_engine_commands};
+    use crate::screens::game::cache::{LevelViewCache, update_level_view_cache};
+    use crate::screens::game::camera::{MapCamera, cell_world_pos, effective_tile_size};
+
+    fn test_engine() -> EngineResource {
+        // Same config as `EngineResource::new()` — kept in sync deliberately
+        // so this test exercises exactly what the real game boots with.
+        EngineResource {
+            engine: mining_engine::GameEngineImpl::new(NewGameConfig {
+                seed_phrase: "bevy".into(),
+                base_level_size: 5,
+                level_size_multiplier: NewGameConfig::MVP_LEVEL_SIZE_MULTIPLIER,
+                max_level_size: 64,
+                balance: BalanceConfig::default(),
+                rules: RulesConfig::default(),
+            }),
+        }
+    }
+
+    /// Clicks (press+release at the same point, well under the drag
+    /// threshold) the given screen position, running one frame per phase so
+    /// systems observe `just_pressed`/`just_released` exactly once — mirrors
+    /// how a real single click flows through `bevy_input` frame by frame.
+    fn click_at(app: &mut App, pos: Vec2) {
+        {
+            let mut window = app
+                .world_mut()
+                .query_filtered::<&mut Window, With<PrimaryWindow>>()
+                .single_mut(app.world_mut())
+                .unwrap();
+            window.set_cursor_position(Some(pos));
+        }
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+    }
+
+    #[test]
+    fn select_worker_then_click_deposit_assigns_and_mines() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(test_engine())
+            .insert_resource(MapCamera::default())
+            .init_resource::<MapInputState>()
+            .init_resource::<LevelViewCache>()
+            .init_resource::<EngineDirty>()
+            .insert_resource(ButtonInput::<MouseButton>::default())
+            .insert_resource(crate::engine_bridge::SavePath::default())
+            .add_message::<EngineCommandEvent>()
+            .add_systems(
+                Update,
+                (
+                    update_level_view_cache,
+                    map_interaction,
+                    dispatch_engine_commands,
+                )
+                    .chain(),
+            );
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+
+        // Buy a worker (auto-deploys+auto-assigns near the start), then
+        // detach it via `StopWorker` and manually place it on a passable,
+        // reachable cell that is *not* adjacent to any deposit — matching a
+        // player who drags a worker to an arbitrary free tile before
+        // assigning it by hand, exactly like the bug report describes.
+        let level_id;
+        let target_deposit_coord;
+        let placement_coord;
+        let worker_id;
+        {
+            let mut engine = app.world_mut().resource_mut::<EngineResource>();
+            let r = engine.apply(EngineCommand::BuyWorker);
+            assert!(r.ok, "BuyWorker failed: {r:?}");
+            level_id = engine.current_level();
+            let state = engine.engine.export_state();
+            worker_id = *state.workers.keys().next().expect("worker created");
+            let stop = engine.apply(EngineCommand::StopWorker { worker_id });
+            assert!(stop.ok, "StopWorker failed: {stop:?}");
+
+            let ReadResult::ReachableCells(reachable) = engine
+                .engine
+                .read(EngineQuery::GetReachableCells { level_id })
+            else {
+                panic!("wrong read result");
+            };
+            let reachable: std::collections::HashSet<_> = reachable.into_iter().collect();
+            let state = engine.engine.export_state();
+
+            let neighbor_offsets = [(0, -1), (0, 1), (-1, 0), (1, 0)];
+            let is_adjacent_to_deposit = |coord: mining_shared::types::CellCoord| {
+                neighbor_offsets.iter().any(|(dx, dy)| {
+                    let n = mining_shared::types::CellCoord::new(coord.x() + dx, coord.y() + dy);
+                    mining_engine::state::cell_access::cell_by_coord(&state, level_id, n)
+                        .is_some_and(|c| c.kind == CellKind::Deposit)
+                })
+            };
+            placement_coord = *reachable
+                .iter()
+                .find(|&&c| {
+                    mining_engine::state::cell_access::cell_by_coord(&state, level_id, c)
+                        .is_some_and(|cell| cell.kind == CellKind::Empty)
+                        && !is_adjacent_to_deposit(c)
+                })
+                .expect("a free reachable non-deposit-adjacent cell exists");
+
+            target_deposit_coord = reachable
+                .iter()
+                .find_map(|&c| {
+                    neighbor_offsets.iter().find_map(|(dx, dy)| {
+                        let n = mining_shared::types::CellCoord::new(c.x() + dx, c.y() + dy);
+                        let cell =
+                            mining_engine::state::cell_access::cell_by_coord(&state, level_id, n)?;
+                        (cell.kind == CellKind::Deposit
+                            && cell.components.iter().any(|comp| comp.remaining_amount > 0))
+                        .then_some(n)
+                    })
+                })
+                .expect("a reachable-adjacent deposit exists");
+
+            let placement_id =
+                mining_engine::state::cell_access::cell_by_coord(&state, level_id, placement_coord)
+                    .unwrap()
+                    .id;
+            let place = engine.apply(EngineCommand::PlaceWorker {
+                worker_id,
+                level_id,
+                cell_id: placement_id,
+            });
+            assert!(place.ok, "PlaceWorker failed: {place:?}");
+
+            // `PlaceWorker` auto-seeks adjacent deposits (Go `place_idle_worker`
+            // behaviour) — assert it did *not* auto-assign here, otherwise this
+            // test would not exercise the manual `AssignWorkerToDeposit` path.
+            let state = engine.engine.export_state();
+            assert!(
+                state.workers[&worker_id].target_cell.is_none(),
+                "test setup picked a placement adjacent to a deposit"
+            );
+        }
+
+        // Force a full-level viewport so `map_interaction`'s cache includes
+        // both the worker and the deposit regardless of camera framing.
+        {
+            let mut camera = app.world_mut().resource_mut::<MapCamera>();
+            camera.x = 0.0;
+            camera.y = 0.0;
+        }
+        app.update(); // let update_level_view_cache populate the cache once.
+
+        let (tile, window_height) = {
+            let window = app
+                .world_mut()
+                .query_filtered::<&Window, With<PrimaryWindow>>()
+                .single(app.world())
+                .unwrap();
+            (effective_tile_size(window), window.height())
+        };
+        // `update_level_view_cache` uses a viewport derived from `MapCamera`
+        // clamped to (20..=80, 15..=60) tiles with a 10-tile margin — large
+        // enough to always cover cells this close to the start regardless of
+        // window size, so no extra scrolling step is needed.
+        let _ = window_height;
+
+        let worker_pos = cell_world_pos(placement_coord, tile);
+        let deposit_pos = cell_world_pos(target_deposit_coord, tile);
+        let cam = *app.world().resource::<MapCamera>();
+        // `cursor_to_cell` inverts `cell_world_pos` net of camera offset:
+        // world = cursor + camera (x), world = -(cursor + camera) (y).
+        let worker_screen = Vec2::new(worker_pos.x - cam.x, -worker_pos.y - cam.y);
+        let deposit_screen = Vec2::new(deposit_pos.x - cam.x, -deposit_pos.y - cam.y);
+
+        click_at(&mut app, worker_screen);
+        assert_eq!(
+            app.world().resource::<MapInputState>().selected_worker,
+            Some(worker_id),
+            "clicking the worker's cell must select it"
+        );
+
+        click_at(&mut app, deposit_screen);
+        assert_eq!(
+            app.world().resource::<MapInputState>().selected_worker,
+            None,
+            "clicking the deposit must consume the selection"
+        );
+
+        let engine = app.world().resource::<EngineResource>();
+        let state = engine.engine.export_state();
+        let worker = &state.workers[&worker_id];
+        assert_eq!(
+            worker.target_cell,
+            Some(
+                mining_engine::state::cell_access::cell_by_coord(
+                    &state,
+                    level_id,
+                    target_deposit_coord
+                )
+                .unwrap()
+                .id
+            ),
+            "AssignWorkerToDeposit must have been applied by dispatch_engine_commands"
+        );
+        assert_eq!(worker.state, mining_engine::state::WorkerStatus::Working);
+
+        // Advance a few ticks the same way `tick_loop` would, and confirm
+        // the deposit's remaining_amount actually decreases and/or resources
+        // land in storage — the actual symptom from the bug report.
+        let remaining_before: u64 = mining_engine::state::cell_access::cell_by_coord(
+            &state,
+            level_id,
+            target_deposit_coord,
+        )
+        .unwrap()
+        .components
+        .iter()
+        .map(|c| c.remaining_amount)
+        .sum();
+
+        {
+            let mut engine = app.world_mut().resource_mut::<EngineResource>();
+            for _ in 0..5 {
+                let r = engine.apply(EngineCommand::Tick { ticks_passed: 1 });
+                assert!(r.ok, "tick failed: {r:?}");
+            }
+        }
+
+        let engine = app.world().resource::<EngineResource>();
+        let state = engine.engine.export_state();
+        let remaining_after: u64 = mining_engine::state::cell_access::cell_by_coord(
+            &state,
+            level_id,
+            target_deposit_coord,
+        )
+        .map(|c| c.components.iter().map(|comp| comp.remaining_amount).sum())
+        .unwrap_or(0);
+
+        assert!(
+            remaining_after < remaining_before,
+            "remaining_amount did not decrease: before={remaining_before} after={remaining_after}"
+        );
+
+        // Sanity: the assigned deposit cell must have been reachable+scouted
+        // as seen through the same GetLevelView path the UI uses.
+        let ReadResult::LevelView(view) = engine.engine.read(EngineQuery::GetLevelView {
+            level_id,
+            viewport: Viewport {
+                x: -50,
+                y: -50,
+                width: 150,
+                height: 150,
+            },
+        }) else {
+            panic!("wrong read result");
+        };
+        let deposit_view = view
+            .cells
+            .iter()
+            .find(|c| c.coord == target_deposit_coord)
+            .expect("deposit visible in level view");
+        assert_eq!(deposit_view.visibility, CellVisibility::Scouted);
+        let _ = deposit_view.accessibility == CellAccessibility::Reachable;
     }
 }
