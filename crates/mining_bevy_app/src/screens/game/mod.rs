@@ -9,8 +9,8 @@ pub(crate) mod merge_modal;
 pub(crate) mod tooltip;
 
 use crate::engine_bridge::{
-    EngineCommandEvent, EngineDirty, SavePath, clear_engine_dirty, dispatch_engine_commands,
-    tick_loop,
+    EngineCommandEvent, EngineDirty, SavePath, TickTimer, clear_engine_dirty,
+    dispatch_engine_commands, tick_loop,
 };
 use crate::engine_resource::EngineResource;
 use crate::screens::AppScreen;
@@ -54,6 +54,7 @@ impl Plugin for GameScreenPlugin {
             .init_resource::<MapEntities>()
             .init_resource::<LevelViewCache>()
             .init_resource::<EngineDirty>()
+            .init_resource::<TickTimer>()
             .add_message::<EngineCommandEvent>()
             .configure_sets(
                 Update,

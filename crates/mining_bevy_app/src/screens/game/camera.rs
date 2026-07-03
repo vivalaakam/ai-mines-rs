@@ -9,6 +9,9 @@ pub(crate) const TILE_SIZE: f32 = 24.0;
 pub(crate) const SIDEBAR_WIDTH: f32 = 300.0;
 /// Go `render.MapWidth` at reference resolution (1280 - sidebar).
 pub(crate) const REF_MAP_WIDTH: f32 = 980.0;
+/// Extra tiles of viewport requested beyond the visible area, so map
+/// rebuilds happen off-screen when the camera scrolls.
+pub(crate) const VIEWPORT_MARGIN_TILES: i32 = 10;
 
 pub(crate) fn map_area_width(window: &Window) -> f32 {
     (window.width() - SIDEBAR_WIDTH).max(REF_MAP_WIDTH * 0.5)
@@ -30,11 +33,10 @@ pub(crate) fn cell_world_pos(coord: CellCoord, tile: f32) -> Vec3 {
 pub(crate) fn cursor_to_cell(
     cursor: Vec2,
     camera: &MapCamera,
-    window: &Window,
+    _window: &Window,
     tile: f32,
 ) -> CellCoord {
-    let map_w = map_area_width(window);
-    let world_x = cursor.x - window.width() * 0.5 + camera.x + map_w * 0.5;
+    let world_x = cursor.x + camera.x;
     let world_y = -cursor.y - camera.y;
     // Спрайт клетки (см. cell_world_pos) покрывает мир [c*tile, (c+1)*tile),
     // поэтому обратное преобразование — floor без сдвига на пол-тайла.
@@ -50,10 +52,10 @@ pub(crate) fn viewport_for_window(camera: &MapCamera, window: &Window) -> Viewpo
     let w = ((map_w / tile).ceil() as u32).clamp(20, 80);
     let h = ((window.height() / tile).ceil() as u32).clamp(15, 60);
     Viewport {
-        x: (camera.x / tile).floor() as i32,
-        y: (camera.y / tile).floor() as i32,
-        width: w,
-        height: h,
+        x: (camera.x / tile).floor() as i32 - VIEWPORT_MARGIN_TILES,
+        y: (camera.y / tile).floor() as i32 - VIEWPORT_MARGIN_TILES,
+        width: w + (2 * VIEWPORT_MARGIN_TILES) as u32,
+        height: h + (2 * VIEWPORT_MARGIN_TILES) as u32,
     }
 }
 
@@ -94,7 +96,6 @@ pub(crate) fn camera_controls(
     let Ok(window) = window.single() else {
         return;
     };
-    let map_w = map_area_width(window);
     let speed = 360.0;
     if let Some(keyboard) = keyboard {
         let dt = 1.0 / 60.0;
@@ -115,7 +116,7 @@ pub(crate) fn camera_controls(
     clamp_camera(&mut camera, window);
     if let Ok(mut transform) = cam.single_mut() {
         transform.translation = Vec3::new(
-            camera.x + map_w * 0.5,
+            camera.x + window.width() * 0.5,
             -(camera.y + window.height() * 0.5),
             0.0,
         );
@@ -143,8 +144,6 @@ mod tests {
     #[test]
     fn cursor_to_cell_roundtrip() {
         let tile = 32.0;
-        let map_w = 980.0;
-        let window_w = 1920.0;
         let camera = MapCamera { x: 120.0, y: 80.0 };
         let eps = 0.01;
         for coord in [
@@ -162,11 +161,8 @@ mod tests {
             ] {
                 let world_x = (coord.x() as f32 + fx) * tile;
                 let world_y = -((coord.y() as f32 + fy) * tile);
-                let cursor = Vec2::new(
-                    world_x + window_w * 0.5 - camera.x - map_w * 0.5,
-                    -world_y - camera.y,
-                );
-                let world_x2 = cursor.x - window_w * 0.5 + camera.x + map_w * 0.5;
+                let cursor = Vec2::new(world_x - camera.x, -world_y - camera.y);
+                let world_x2 = cursor.x + camera.x;
                 let world_y2 = -cursor.y - camera.y;
                 let back = CellCoord::new(
                     (world_x2 / tile).floor() as i32,

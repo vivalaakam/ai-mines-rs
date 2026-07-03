@@ -45,6 +45,18 @@ impl Default for EngineDirty {
     }
 }
 
+/// Drives [`tick_loop`]: fires once per real second, independent of frame
+/// rate, so `EngineCommand::Tick` is actually dispatched (a single frame's
+/// `delta_secs()` is typically well under 1s and would otherwise floor to 0).
+#[derive(Resource)]
+pub(crate) struct TickTimer(pub(crate) Timer);
+
+impl Default for TickTimer {
+    fn default() -> Self {
+        Self(Timer::from_seconds(1.0, TimerMode::Repeating))
+    }
+}
+
 pub(crate) fn dispatch_engine_commands(
     mut engine: ResMut<EngineResource>,
     mut input: ResMut<MapInputState>,
@@ -72,6 +84,7 @@ pub(crate) fn dispatch_engine_commands(
 
 pub(crate) fn tick_loop(
     time: Option<Res<Time>>,
+    mut timer: ResMut<TickTimer>,
     mut engine: ResMut<EngineResource>,
     save_path: Res<SavePath>,
     mut dirty: ResMut<EngineDirty>,
@@ -79,7 +92,8 @@ pub(crate) fn tick_loop(
     let Some(time) = time else {
         return;
     };
-    let ticks = time.delta_secs().floor() as u64;
+    timer.0.tick(time.delta());
+    let ticks = timer.0.times_finished_this_tick() as u64;
     if ticks == 0 {
         return;
     }
@@ -141,6 +155,48 @@ mod tests {
         };
         assert_eq!(storages.len(), 13);
         assert!(app.world().resource::<EngineDirty>().0);
+    }
+
+    #[test]
+    fn tick_loop_fires_once_per_second() {
+        // Deliberately do not add `MinimalPlugins`/`TimePlugin`: that plugin
+        // drives `Time` from the real wall clock every `app.update()`, which
+        // would clobber our manual `advance_by` calls below and make this
+        // test flaky. `App::default()` already wires up the `Main`/`Update`
+        // schedules (see `MainSchedulePlugin`), so a bare `Time` resource is
+        // enough to drive `tick_loop` deterministically.
+        let mut app = App::new();
+        app.insert_resource(Time::<()>::default())
+            .insert_resource(EngineResource::new())
+            .insert_resource(SavePath::default())
+            .init_resource::<EngineDirty>()
+            .init_resource::<TickTimer>()
+            .add_systems(Update, tick_loop);
+
+        // Sub-second frames must not trigger a tick.
+        for _ in 0..5 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(16));
+            app.update();
+        }
+        let engine = app.world().resource::<EngineResource>();
+        let ReadResult::GameTime(time) = engine.engine.read(EngineQuery::GetGameTime) else {
+            panic!("wrong read result");
+        };
+        assert_eq!(time.tick.0, 0);
+
+        // Crossing the 1s mark must trigger exactly one tick.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(920));
+        app.update();
+
+        let engine = app.world().resource::<EngineResource>();
+        let ReadResult::GameTime(time) = engine.engine.read(EngineQuery::GetGameTime) else {
+            panic!("wrong read result");
+        };
+        assert_eq!(time.tick.0, 1);
     }
 
     #[test]
