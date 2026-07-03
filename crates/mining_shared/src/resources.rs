@@ -116,18 +116,18 @@ pub fn resource_by_name(name: &str) -> Option<&'static ResourceDef> {
 /// sRGB-палитра ресурсов (канонический порядок id 1..=12): по одному цвету
 /// на ресурс для цветового дифференцирования Deposit-клеток на карте.
 pub const RESOURCE_COLORS: [[f32; 3]; 12] = [
-    [0.55, 0.55, 0.58], // 1  Stone    серый
-    [0.72, 0.45, 0.25], // 2  Copper   медно-оранжевый
-    [0.70, 0.72, 0.78], // 3  Tin      светло-сероватый
-    [0.45, 0.40, 0.42], // 4  Iron     тёмный с рыжиной
-    [0.18, 0.18, 0.23], // 5  Coal     холодный уголь (синеватый)
-    [0.80, 0.82, 0.86], // 6  Silver   серебро
-    [0.90, 0.75, 0.20], // 7  Gold     золото
-    [0.85, 0.86, 0.90], // 8  Platinum белёсый
-    [0.55, 0.60, 0.68], // 9  Titanium стальной
-    [0.45, 0.78, 0.30], // 10 Uranium  зелёный
-    [0.40, 0.85, 0.95], // 11 Diamond  голубой
-    [0.55, 0.40, 0.85], // 12 Mithril  фиолетовый
+    [0.62, 0.58, 0.50], // 1  Stone    тёплый бежевый (песчаник)
+    [0.78, 0.45, 0.22], // 2  Copper   медно-оранжевый
+    [0.72, 0.78, 0.82], // 3  Tin      бледно-голубовато-серый
+    [0.55, 0.32, 0.22], // 4  Iron     ржаво-коричневый
+    [0.10, 0.10, 0.14], // 5  Coal     почти чёрный
+    [0.88, 0.90, 0.93], // 6  Silver   светлый серебристо-белый
+    [0.92, 0.78, 0.18], // 7  Gold     золото
+    [0.92, 0.90, 0.88], // 8  Platinum бело-розоватый
+    [0.40, 0.45, 0.55], // 9  Titanium тёмно-стальной с синевой
+    [0.40, 0.82, 0.28], // 10 Uranium  зелёный
+    [0.45, 0.88, 0.98], // 11 Diamond  голубой
+    [0.58, 0.40, 0.90], // 12 Mithril  фиолетовый
 ];
 
 /// Возвращает sRGB-цвет ресурса по его id. Индекс ресурса в `RESOURCES`
@@ -236,5 +236,19 @@ mod tests {
         let dob = coal.iter().zip(obstacle.iter()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
         assert!(du >= 0.03, "coal too close to Unknown: coal={coal:?} unknown={unknown:?} maxdiff={du}");
         assert!(dob >= 0.03, "coal too close to Obstacle: coal={coal:?} obstacle={obstacle:?} maxdiff={dob}");
+    }
+
+    #[test]
+    fn stone_distinct_from_coal() {
+        // Камень и уголь — оба «серые» по природе, должны различаться
+        // заметно (по hue/яркости), а не сливаться. Порог 0.30 поканально.
+        let stone = resource_color(ResourceId::new(1));
+        let coal = resource_color(ResourceId::new(5));
+        let d = stone
+            .iter()
+            .zip(coal.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(d >= 0.30, "stone too close to coal: stone={stone:?} coal={coal:?} maxdiff={d}");
     }
 }
